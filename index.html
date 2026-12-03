@@ -28,6 +28,12 @@
     background: var(--bg);
     color: var(--text);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  @supports (height: 100dvh) {
+    html, body { height: 100dvh; }
   }
   body {
     display: flex;
@@ -35,7 +41,7 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    padding: 10px;
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   }
 
   header.brand {
@@ -89,9 +95,13 @@
     border-radius: 4px;
     cursor: pointer;
     transition: all 0.15s;
+    -webkit-user-select: none;
+    user-select: none;
   }
-  .lang-btn:hover { color: var(--text); background: #1a1f2a; }
   .lang-btn.active { color: var(--accent); background: #1a1f2a; font-weight: 600; }
+  @media (hover: hover) and (pointer: fine) {
+    .lang-btn:hover { color: var(--text); background: #1a1f2a; }
+  }
   .share-btn {
     padding: 8px 14px;
     font-size: 12px;
@@ -102,8 +112,12 @@
     border-radius: 6px;
     cursor: pointer;
     font-weight: 700;
+    -webkit-user-select: none;
+    user-select: none;
   }
-  .share-btn:hover { filter: brightness(1.08); }
+  @media (hover: hover) and (pointer: fine) {
+    .share-btn:hover { filter: brightness(1.08); }
+  }
 
   .main {
     flex: 1 1 auto;
