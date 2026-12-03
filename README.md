@@ -16,7 +16,7 @@ Daily demolition puzzle: collapse the structure by picking the 5 load-bearing ch
 
 ## Stack
 
-- **Language**: Rust 1.99+ (2021 edition)
+- **Language**: Rust (edition 2021)
 - **Render & UI**: [`macroquad`](https://github.com/not-fl3/macroquad) 0.4
 - **Physics**: [`rapier2d`](https://github.com/dimforge/rapier) 0.36
 - **Web**: WebAssembly (`wasm32-unknown-unknown`), Web Audio API, responsive full-bleed canvas.
