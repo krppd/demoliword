@@ -11,8 +11,10 @@ Daily demolition puzzle: collapse the structure by picking the 5 load-bearing ch
   - 🟨 **Yellow**: Rests on top without supporting other blocks (perimeter/top).
   - ⬜ **Gray**: Loose decoy on the ground (unrelated to the structure).
 - **Victory**: The structure physically collapses (peak height < 0.55 m) and no gray decoy blocks were used.
-- **Daily Puzzle**: Procedurally generated from the date's seed and pre-validated via live headless physics simulation.
+- **Daily Puzzle**: Procedurally generated from the date's seed and pre-validated via live headless physics simulation. Progress is saved locally for the day.
 - **Practice Modes**: 6 hand-crafted architectural structures with cyclic level switching.
+- **Share**: After finishing the daily, share a Wordle-style emoji result grid.
+- **Replay**: Watch the correct demolition from the result screen.
 
 ## Stack
 
@@ -25,12 +27,13 @@ Daily demolition puzzle: collapse the structure by picking the 5 load-bearing ch
 
 | Key / Action | Description |
 |---|---|
-| `A`–`H` / Click | Add block to selection |
+| `A`–`H` / Click / Tap | Add block to selection (including directly on scene blocks) |
 | `Backspace` / BORRAR | Delete last selected block |
 | `Enter` / DETONAR | Trigger detonation sequence (requires 5 blocks) |
 | `R` | Restart level (practice mode only) |
 | `←` / `→` or `1`–`6` | Switch practice structure |
 | `F11` | Toggle fullscreen |
+| Result screen: VER SOLUCIÓN | Replay the correct demolition |
 
 ## Building and Running
 
