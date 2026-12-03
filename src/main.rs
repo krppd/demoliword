@@ -421,11 +421,17 @@ static TR_EN: phf::Map<&'static str, &'static str> = phf::phf_map! {
 
 static DAYS_SINCE_EPOCH: AtomicI64 = AtomicI64::new(0);
 static DAYS_VALID: AtomicU8 = AtomicU8::new(0);
+static LOCAL_HOUR: AtomicI32 = AtomicI32::new(-1);
 
 #[no_mangle]
 pub extern "C" fn set_daily_seed(days: i32) {
     DAYS_SINCE_EPOCH.store(days as i64, Ordering::Relaxed);
     DAYS_VALID.store(1, Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn set_local_hour(hour: i32) {
+    LOCAL_HOUR.store(hour.rem_euclid(24), Ordering::Relaxed);
 }
 
 const SOUND_QUEUE_LEN: usize = 16;
@@ -451,6 +457,71 @@ fn emit_sound(id: i32) {
 
 fn days_since_epoch() -> i64 {
     current_day().unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn utc_hour() -> i32 {
+    ((macroquad::miniquad::date::now() as i64 / 3600).rem_euclid(24)) as i32
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn utc_hour() -> i32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| ((d.as_secs() / 3600) % 24) as i32)
+        .unwrap_or(12)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_hour_offset() -> i32 {
+    static OFFSET: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", "[System.TimeZoneInfo]::Local.GetUtcOffset([DateTime]::UtcNow).Hours"])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::process::Command::new("date")
+                .arg("+%z")
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| {
+                    let s = s.trim();
+                    let sign = if s.starts_with('-') { -1 } else { 1 };
+                    let digits = s.trim_start_matches(['+', '-']);
+                    if digits.len() < 4 {
+                        return None;
+                    }
+                    let h: i32 = digits[0..2].parse().ok()?;
+                    let m: i32 = digits[2..4].parse().ok()?;
+                    Some(sign * (h + m / 60))
+                })
+                .unwrap_or(0)
+        }
+    })
+}
+
+fn local_hour() -> i32 {
+    let injected = LOCAL_HOUR.load(Ordering::Relaxed);
+    if injected >= 0 {
+        return injected;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        utc_hour()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (utc_hour() + local_hour_offset()).rem_euclid(24)
+    }
 }
 
 fn current_day() -> Option<i64> {
@@ -904,6 +975,128 @@ fn hash01(mut n: u32) -> f32 {
     (n & 0x00FF_FFFF) as f32 / 16_777_215.0
 }
 
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SkyKind {
+    Day,
+    Afternoon,
+    Sunset,
+    Overcast,
+    Night,
+}
+
+#[derive(Clone, Copy)]
+struct SkyStyle {
+    top: Color,
+    bottom: Color,
+    sun: Option<(f32, f32, Color)>,
+    moon: bool,
+    stars: f32,
+    glow: f32,
+    clouds: u32,
+    cloud_alpha: f32,
+    cloud_color: Color,
+    night: f32,
+}
+
+fn sky_kind(day: i64, hour: i32) -> SkyKind {
+    if hour >= 20 || hour < 6 {
+        return SkyKind::Night;
+    }
+    if hash01(day as u32) < 0.30 {
+        return SkyKind::Overcast;
+    }
+    match hour {
+        6..=11 => SkyKind::Day,
+        12..=16 => SkyKind::Afternoon,
+        _ => SkyKind::Sunset,
+    }
+}
+
+fn sky_style(day: i64, hour: i32) -> SkyStyle {
+    match sky_kind(day, hour) {
+        SkyKind::Day => SkyStyle {
+            top: Color { r: 0.16, g: 0.38, b: 0.68, a: 1.0 },
+            bottom: Color { r: 0.58, g: 0.79, b: 0.94, a: 1.0 },
+            sun: Some((690.0, 120.0, Color { r: 1.0, g: 0.95, b: 0.76, a: 1.0 })),
+            moon: false,
+            stars: 0.0,
+            glow: 0.0,
+            clouds: 5,
+            cloud_alpha: 1.0,
+            cloud_color: Color { r: 0.97, g: 0.98, b: 1.0, a: 1.0 },
+            night: 0.0,
+        },
+        SkyKind::Afternoon => SkyStyle {
+            top: Color { r: 0.20, g: 0.42, b: 0.66, a: 1.0 },
+            bottom: Color { r: 0.84, g: 0.72, b: 0.56, a: 1.0 },
+            sun: Some((720.0, 230.0, Color { r: 1.0, g: 0.90, b: 0.66, a: 1.0 })),
+            moon: false,
+            stars: 0.0,
+            glow: 0.12,
+            clouds: 5,
+            cloud_alpha: 1.0,
+            cloud_color: Color { r: 0.99, g: 0.96, b: 0.90, a: 1.0 },
+            night: 0.05,
+        },
+        SkyKind::Sunset => SkyStyle {
+            top: Color { r: 0.17, g: 0.21, b: 0.40, a: 1.0 },
+            bottom: Color { r: 0.95, g: 0.50, b: 0.24, a: 1.0 },
+            sun: Some((730.0, 330.0, Color { r: 1.0, g: 0.62, b: 0.26, a: 1.0 })),
+            moon: false,
+            stars: 0.18,
+            glow: 0.65,
+            clouds: 5,
+            cloud_alpha: 1.0,
+            cloud_color: Color { r: 0.96, g: 0.68, b: 0.50, a: 1.0 },
+            night: 0.55,
+        },
+        SkyKind::Overcast => {
+            let dusk = ((hour as f32 - 16.0) / 4.0).clamp(0.0, 1.0);
+            SkyStyle {
+                top: mix(
+                    Color { r: 0.38, g: 0.43, b: 0.50, a: 1.0 },
+                    Color { r: 0.10, g: 0.12, b: 0.16, a: 1.0 },
+                    dusk * 0.7,
+                ),
+                bottom: mix(
+                    Color { r: 0.60, g: 0.64, b: 0.69, a: 1.0 },
+                    Color { r: 0.20, g: 0.22, b: 0.27, a: 1.0 },
+                    dusk * 0.7,
+                ),
+                sun: None,
+                moon: false,
+                stars: 0.0,
+                glow: 0.0,
+                clouds: 8,
+                cloud_alpha: 1.0,
+                cloud_color: Color { r: 0.72, g: 0.75, b: 0.80, a: 1.0 },
+                night: dusk * 0.6,
+            }
+        }
+        SkyKind::Night => SkyStyle {
+            top: Color { r: 0.05, g: 0.07, b: 0.10, a: 1.0 },
+            bottom: Color { r: 0.125, g: 0.17, b: 0.23, a: 1.0 },
+            sun: None,
+            moon: true,
+            stars: 1.0,
+            glow: 1.0,
+            clouds: 3,
+            cloud_alpha: 0.7,
+            cloud_color: Color { r: 0.32, g: 0.37, b: 0.48, a: 1.0 },
+            night: 1.0,
+        },
+    }
+}
+
 fn w2s(x: f32, y: f32) -> (f32, f32) {
     (ORIGIN_X + x * PPM, GROUND_SY - y * PPM)
 }
@@ -912,6 +1105,19 @@ fn text_center(text: impl AsRef<str>, cx: f32, baseline_y: f32, size: f32, color
     let s = text.as_ref();
     let w = measure_text(s, None, size as u16, 1.0).width;
     draw_text(s, cx - w / 2.0, baseline_y, size, color);
+}
+
+fn text_shadow(text: impl AsRef<str>, x: f32, baseline_y: f32, size: f32, color: Color) {
+    let s = text.as_ref();
+    let shadow = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 };
+    draw_text(s, x + 1.5, baseline_y + 1.5, size, shadow);
+    draw_text(s, x, baseline_y, size, color);
+}
+
+fn text_center_shadow(text: impl AsRef<str>, cx: f32, baseline_y: f32, size: f32, color: Color) {
+    let s = text.as_ref();
+    let w = measure_text(s, None, size as u16, 1.0).width;
+    text_shadow(s, cx - w / 2.0, baseline_y, size, color);
 }
 
 fn text_right(text: impl AsRef<str>, rx: f32, baseline_y: f32, size: f32, color: Color) {
@@ -937,13 +1143,36 @@ fn draw_round_rect(x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
 
 fn draw_cell(cx: f32, cy: f32, size: f32, fill: Color, border: Color) {
     let half = size * 0.5;
-    draw_rectangle(cx - half, cy - half, size, size, fill);
-    draw_rectangle_lines(cx - half, cy - half, size, size, 2.0, border);
+    let x = cx - half;
+    let y = cy - half;
+    draw_rectangle(x, y, size, size, fill);
+
+    let hi = Color {
+        r: (fill.r + 0.10).min(1.0),
+        g: (fill.g + 0.10).min(1.0),
+        b: (fill.b + 0.10).min(1.0),
+        a: fill.a,
+    };
+    draw_rectangle(x, y, size, 2.0, hi);
+    draw_rectangle(x, y, 2.0, size, hi);
+    let lo = Color {
+        r: (fill.r - 0.07).max(0.0),
+        g: (fill.g - 0.07).max(0.0),
+        b: (fill.b - 0.07).max(0.0),
+        a: fill.a,
+    };
+    draw_rectangle(x, y + size - 2.0, size, 2.0, lo);
+    draw_rectangle(x + size - 2.0, y, 2.0, size, lo);
+
+    draw_rectangle_lines(x, y, size, size, 2.0, border);
 }
 
 fn draw_cell_letter(cx: f32, cy: f32, size: f32, ch: char, color: Color) {
     let font = size * 0.52;
-    text_center(&ch.to_string(), cx, cy + font * 0.35, font, color);
+    let by = cy + font * 0.35;
+    let shadow = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.5 };
+    text_center(&ch.to_string(), cx + 1.2, by + 1.2, font, shadow);
+    text_center(&ch.to_string(), cx, by, font, color);
 }
 
 fn draw_cell_glow(cx: f32, cy: f32, size: f32, pad: f32, color: Color, thickness: f32) {
@@ -955,13 +1184,28 @@ fn reveal_progress(t: f32, col: usize) -> f32 {
     ((t - col as f32 * 0.10) / 0.30).clamp(0.0, 1.0)
 }
 
-fn draw_cloud(x: f32, y: f32, w: f32, a: f32) {
-    let c = Color { r: 0.72, g: 0.79, b: 0.90, a };
-    draw_circle(x, y, w * 0.20, c);
-    draw_circle(x + w * 0.22, y - w * 0.06, w * 0.25, c);
-    draw_circle(x + w * 0.48, y + w * 0.01, w * 0.18, c);
-    draw_circle(x + w * 0.28, y + w * 0.05, w * 0.20, c);
-}
+fn draw_cloud(seed: u32, x: f32, y: f32, w: f32, a: f32, color: Color) {
+    let shade = Color {
+        r: color.r * 0.68,
+        g: color.g * 0.71,
+        b: color.b * 0.78,
+        a,
+    };
+    for k in 0..5u32 {
+        let t = (k as f32 + 0.5) / 5.0;
+        let r = w * (0.20 + 0.05 * hash01(seed.wrapping_mul(13).wrapping_add(k)));
+        let px = x + w * (0.12 + 0.76 * t);
+        draw_circle(px, y + w * 0.06, r, shade);
+    }
+    for k in 0..6u32 {
+        let t = (k as f32 + 0.5) / 6.0;
+        let hump = (t * 5.0).sin().abs();
+        let r = w * (0.16 + 0.09 * hump + 0.04 * hash01(seed.wrapping_mul(29).wrapping_add(k)));
+        let px = x + w * (0.10 + 0.80 * t);
+        let py = y - w * 0.01 - hump * w * 0.06;
+        draw_circle(px, py, r, Color { a, ..color });
+    }
+    }
 
 fn make_light_texture(seed: u32) -> Texture2D {
     const SIZE: usize = 128;
@@ -1083,14 +1327,78 @@ fn draw_moon(t: f32, lights: &[Texture2D; 3]) {
     draw_circle(MOON_X + 2.0, MOON_Y - 14.0, 2.6, Color { r: 0.86, g: 0.83, b: 0.72, a: 0.4 });
 }
 
-fn draw_building(cx: f32, w: f32, h: f32, seed: u32, t: f32, near: bool) {
+fn draw_sun(x: f32, y: f32, color: Color, lights: &[Texture2D; 3]) {
+    let halo = Color { r: color.r, g: color.g, b: color.b, a: 1.0 };
+    draw_light(&lights[0], x, y, 320.0, Color { a: 0.045, ..halo });
+    draw_light(&lights[1], x, y, 220.0, Color { a: 0.07, ..halo });
+    draw_light(&lights[2], x, y, 150.0, Color { a: 0.10, ..halo });
+    draw_light(&lights[0], x, y, 90.0, Color { a: 0.16, ..halo });
+
+    let rays = 24u32;
+    for i in 0..rays {
+        let ang = i as f32 / rays as f32 * std::f32::consts::TAU;
+        let wob = 0.6 + 0.4 * hash01(i + 2201);
+        let len = 90.0 + hash01(i + 2202) * 70.0 * wob;
+        let spread = 0.012 + hash01(i + 2203) * 0.028;
+        let a = (0.025 + hash01(i + 2204) * 0.03) * wob;
+        let start_r = 28.0;
+        let p0 = vec2(x + ang.cos() * start_r, y + ang.sin() * start_r);
+        let p1 = vec2(x + (ang - spread).cos() * len, y + (ang - spread).sin() * len);
+        let p2 = vec2(x + (ang + spread).cos() * len, y + (ang + spread).sin() * len);
+        draw_triangle(p0, p1, p2, Color { r: color.r, g: color.g, b: color.b, a });
+    }
+
+    draw_triangle(
+        vec2(x - 28.0, y + 22.0),
+        vec2(x + 28.0, y + 22.0),
+        vec2(x - 160.0, GROUND_SY),
+        Color { r: color.r, g: color.g, b: color.b, a: 0.018 },
+    );
+    draw_triangle(
+        vec2(x - 18.0, y + 22.0),
+        vec2(x + 18.0, y + 22.0),
+        vec2(x + 180.0, GROUND_SY),
+        Color { r: color.r, g: color.g, b: color.b, a: 0.014 },
+    );
+
+    let rim = Color {
+        r: color.r + (1.0 - color.r) * 0.3,
+        g: color.g + (1.0 - color.g) * 0.3,
+        b: color.b + (1.0 - color.b) * 0.3,
+        a: 0.6,
+    };
+    draw_circle(x, y, 32.0, rim);
+    let mid = Color {
+        r: color.r + (1.0 - color.r) * 0.55,
+        g: color.g + (1.0 - color.g) * 0.55,
+        b: color.b + (1.0 - color.b) * 0.55,
+        a: 0.85,
+    };
+    draw_circle(x, y, 26.0, mid);
+    let core = Color {
+        r: color.r + (1.0 - color.r) * 0.82,
+        g: color.g + (1.0 - color.g) * 0.82,
+        b: color.b + (1.0 - color.b) * 0.82,
+        a: 1.0,
+    };
+    draw_circle(x, y, 20.0, core);
+    draw_circle(x - 2.0, y - 2.0, 12.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 });
+}
+
+fn draw_building(cx: f32, w: f32, h: f32, seed: u32, t: f32, near: bool, night: f32, sun: Option<(f32, f32, Color)>) {
     let top = GROUND_SY - h;
     let left = cx - w * 0.5;
-    let base = if near {
+    let night_base = if near {
         Color { r: 0.060, g: 0.076, b: 0.102, a: 1.0 }
     } else {
         Color { r: 0.072, g: 0.088, b: 0.116, a: 1.0 }
     };
+    let day_base = if near {
+        Color { r: 0.50, g: 0.56, b: 0.64, a: 1.0 }
+    } else {
+        Color { r: 0.40, g: 0.47, b: 0.56, a: 1.0 }
+    };
+    let base = mix(night_base, day_base, 1.0 - night);
 
     draw_rectangle(left, top, w, h, base);
 
@@ -1105,7 +1413,35 @@ fn draw_building(cx: f32, w: f32, h: f32, seed: u32, t: f32, near: bool) {
         Color { r: base.r * 1.45, g: base.g * 1.45, b: base.b * 1.45, a: 1.0 },
     );
 
-    let lit_a = if near { 0.15 } else { 0.08 };
+    if let Some((sun_x, _sun_y, sun_color)) = sun {
+        let daylight = 1.0 - night;
+        if daylight > 0.03 {
+            let from_right = sun_x >= VIEW_W * 0.5;
+            let lit = mix(base, sun_color, 0.45 * daylight);
+            let shade = mix(
+                base,
+                Color { r: 0.02, g: 0.03, b: 0.05, a: 1.0 },
+                0.30 * daylight,
+            );
+            let side_w = (w * 0.20).clamp(4.0, 16.0);
+            let shadow_w = side_w * 0.5;
+            if from_right {
+                draw_rectangle(left + w - side_w, top, side_w, h, lit);
+                draw_rectangle(left, top, shadow_w, h, shade);
+            } else {
+                draw_rectangle(left, top, side_w, h, lit);
+                draw_rectangle(left + w - shadow_w, top, shadow_w, h, shade);
+            }
+
+            let roof_hi = mix(base, sun_color, 0.60 * daylight);
+            draw_rectangle(left, top, w, 2.0, roof_hi);
+
+            let parapet = mix(base, sun_color, 0.35 * daylight);
+            draw_rectangle(left - 1.0, top - 3.0, w + 2.0, 3.0, parapet);
+        }
+    }
+
+    let lit_a = (if near { 0.15 } else { 0.08 }) * night;
     let lit_x = if cx < MOON_X { left + w - 3.0 } else { left };
     draw_rectangle(lit_x, top, 3.0, h, Color { r: 0.62, g: 0.72, b: 0.94, a: lit_a });
 
@@ -1124,6 +1460,7 @@ fn draw_building(cx: f32, w: f32, h: f32, seed: u32, t: f32, near: bool) {
     let rows = (h / 23.0).floor().max(2.0) as i32;
     let sx = w / cols as f32;
     let sy = h / (rows as f32 + 1.2);
+    let sun_reflect = sun.map(|(sx, _sy, sc)| (sx, sc));
     for r in 0..rows {
         for c in 0..cols {
             let hsh = hash01(seed.wrapping_mul(977).wrapping_add((r * 31 + c * 7) as u32));
@@ -1135,8 +1472,26 @@ fn draw_building(cx: f32, w: f32, h: f32, seed: u32, t: f32, near: bool) {
             let warm = hash01(seed.wrapping_add((r * 13 + c * 29) as u32)) > 0.22;
             let rate = 0.35 + hash01(seed.wrapping_add((r * 3 + c * 5 + 17) as u32)) * 1.1;
             let flick = 0.55 + 0.45 * (t * rate + seed as f32 * 0.7 + (r * 7 + c * 13) as f32).sin();
-            let gain = if near { 1.0 } else { 0.55 };
-            let col = if warm {
+            let gain = (if near { 1.0 } else { 0.55 }) * night;
+            let col = if night < 0.15 {
+                let day_base = Color { r: 0.30, g: 0.38, b: 0.50, a: 0.35 };
+                if let Some((sun_x, sun_col)) = sun_reflect {
+                    let from_right = sun_x >= VIEW_W * 0.5;
+                    let lit_side = if from_right { c >= cols / 2 } else { c < cols / 2 };
+                    if lit_side && hsh > 0.80 {
+                        Color {
+                            r: sun_col.r,
+                            g: sun_col.g,
+                            b: sun_col.b,
+                            a: 0.22 + 0.18 * hash01(seed.wrapping_add((r * 41 + c * 59) as u32)),
+                        }
+                    } else {
+                        day_base
+                    }
+                } else {
+                    day_base
+                }
+            } else if warm {
                 Color { r: 0.97, g: 0.79, b: 0.43, a: (0.18 + 0.32 * flick) * gain }
             } else {
                 Color { r: 0.66, g: 0.80, b: 1.0, a: (0.12 + 0.24 * flick) * gain }
@@ -1174,31 +1529,31 @@ fn draw_building(cx: f32, w: f32, h: f32, seed: u32, t: f32, near: bool) {
     }
 }
 
-fn draw_skyline(t: f32, lights: &[Texture2D; 3]) {
+fn draw_skyline(t: f32, lights: &[Texture2D; 3], night: f32, sun: Option<(f32, f32, Color)>) {
     let mut x = -24.0;
     let mut i = 0u32;
     while x < VIEW_W + 24.0 {
         let w = 32.0 + hash01(i + 501) * 46.0;
         let h = 58.0 + hash01(i + 502) * 150.0;
-        draw_building(x + w * 0.5, w, h, i + 600, t, false);
+        draw_building(x + w * 0.5, w, h, i + 600, t, false, night, sun);
         x += w + 5.0 + hash01(i + 503) * 24.0;
         i += 1;
     }
 
-    draw_city_haze(t, lights);
+    draw_city_haze(t, lights, night);
 
     let mut x = -30.0;
     let mut i = 0u32;
     while x < VIEW_W + 34.0 {
         let w = 42.0 + hash01(i + 701) * 58.0;
         let h = 72.0 + hash01(i + 702) * 190.0;
-        draw_building(x + w * 0.5, w, h, i + 800, t, true);
+        draw_building(x + w * 0.5, w, h, i + 800, t, true, night, sun);
         x += w + 14.0 + hash01(i + 703) * 42.0;
         i += 1;
     }
 }
 
-fn draw_street_lights(t: f32, lights: &[Texture2D; 3]) {
+fn draw_street_lights(t: f32, lights: &[Texture2D; 3], night: f32) {
     for i in 0..7u32 {
         let x = 34.0 + i as f32 * 118.0 + hash01(i + 901) * 48.0;
         if x > VIEW_W + 10.0 {
@@ -1215,17 +1570,17 @@ fn draw_street_lights(t: f32, lights: &[Texture2D; 3]) {
             vec2(x - 11.0, base_y),
             vec2(x + 11.0, base_y),
             vec2(x + (hash01(i + 905) - 0.5) * 18.0, top_y),
-            Color { r: 1.0, g: 0.74, b: 0.36, a: 0.020 * flick },
+            Color { r: 1.0, g: 0.74, b: 0.36, a: 0.020 * flick * night },
         );
         let pool = Color { r: 1.0, g: 0.70, b: 0.33, a: 1.0 };
         let tex = &lights[i as usize % lights.len()];
-        draw_light(tex, x, base_y - 3.0, 34.0 + hash01(i + 906) * 22.0, Color { a: 0.055 * flick, ..pool });
+        draw_light(tex, x, base_y - 3.0, 34.0 + hash01(i + 906) * 22.0, Color { a: 0.055 * flick * night, ..pool });
         draw_light(
             &lights[(i as usize + 1) % lights.len()],
             x + 3.0,
             base_y - 5.0,
             18.0 + hash01(i + 907) * 14.0,
-            Color { a: 0.12 * flick, ..pool },
+            Color { a: 0.12 * flick * night, ..pool },
         );
         draw_line(x, base_y, x, top_y, 2.0, Color { r: 0.13, g: 0.15, b: 0.19, a: 1.0 });
         draw_rectangle(x - 4.0, top_y - 2.0, 8.0, 3.0, Color { r: 0.16, g: 0.19, b: 0.23, a: 1.0 });
@@ -1234,13 +1589,13 @@ fn draw_street_lights(t: f32, lights: &[Texture2D; 3]) {
             x,
             top_y,
             16.0 + 5.0 * flick,
-            Color { r: 1.0, g: 0.82, b: 0.48, a: 0.20 * flick },
+            Color { r: 1.0, g: 0.82, b: 0.48, a: 0.20 * flick * night },
         );
-        draw_circle(x, top_y, 2.4, Color { r: 1.0, g: 0.88, b: 0.62, a: 0.6 + 0.4 * flick });
+        draw_circle(x, top_y, 2.4, Color { r: 1.0, g: 0.88, b: 0.62, a: (0.6 + 0.4 * flick) * night });
     }
 }
 
-fn draw_city_haze(t: f32, lights: &[Texture2D; 3]) {
+fn draw_city_haze(t: f32, lights: &[Texture2D; 3], night: f32) {
     for i in 0..6u32 {
         let x = 40.0 + i as f32 * 148.0 + (t * 0.045 + i as f32 * 1.7).sin() * 34.0;
         let pulse = 0.35 + 0.65 * (t * (0.18 + hash01(i + 1001) * 0.3) + i as f32 * 2.1).sin().max(0.0);
@@ -1251,14 +1606,14 @@ fn draw_city_haze(t: f32, lights: &[Texture2D; 3]) {
             x,
             GROUND_SY - 38.0 - hash01(i + 1002) * 26.0,
             110.0 + hash01(i + 1003) * 100.0,
-            Color { a: 0.035 * pulse, ..haze },
+            Color { a: 0.035 * pulse * night, ..haze },
         );
         draw_light(
             &lights[(i as usize + 1) % lights.len()],
             x + 26.0,
             GROUND_SY - 52.0 - hash01(i + 1004) * 20.0,
             70.0 + hash01(i + 1005) * 60.0,
-            Color { a: 0.028 * pulse, ..haze },
+            Color { a: 0.028 * pulse * night, ..haze },
         );
     }
 }
@@ -1611,6 +1966,8 @@ struct Game {
     light_tex: [Texture2D; 3],
     daily: Option<Level>,
     fullscreen: bool,
+    sky: SkyStyle,
+    sky_key: (i64, i32),
 }
 
 impl Game {
@@ -1621,6 +1978,7 @@ impl Game {
         } else {
             None
         };
+        let sky_key = (days_since_epoch(), local_hour());
         Game {
             level_idx,
             seed_applied: days_since_epoch(),
@@ -1653,6 +2011,8 @@ impl Game {
                 make_light_texture(37),
             ],
             fullscreen: false,
+            sky: sky_style(sky_key.0, sky_key.1),
+            sky_key,
         }
     }
 
@@ -1860,6 +2220,12 @@ impl Game {
 
 
     fn update(&mut self, dt: f32) {
+        let sky_key = (days_since_epoch(), local_hour());
+        if sky_key != self.sky_key {
+            self.sky_key = sky_key;
+            self.sky = sky_style(sky_key.0, sky_key.1);
+        }
+
         if let Some(daily) = current_day() {
             if daily != self.seed_applied {
                 self.seed_applied = daily;
@@ -2092,109 +2458,123 @@ impl Game {
         let bands = 32;
         for i in 0..bands {
             let k = i as f32 / (bands - 1) as f32;
-            let c = Color {
-                r: 0.05 + 0.075 * k,
-                g: 0.07 + 0.10 * k,
-                b: 0.10 + 0.13 * k,
-                a: 1.0,
-            };
+            let c = mix(self.sky.top, self.sky.bottom, k);
             let y = i as f32 * (GROUND_SY / bands as f32);
             draw_rectangle(0.0, y, SCREEN_W, GROUND_SY / bands as f32 + 1.0, c);
         }
 
-        let palette = [
-            (0.55, 0.75, 1.00),
-            (0.48, 0.86, 0.86),
-            (0.72, 0.62, 1.00),
-            (0.92, 0.68, 0.46),
-            (0.44, 0.70, 1.00),
-        ];
-        for i in 0..5u32 {
-            let phase = hash01(i + 301) * std::f32::consts::TAU;
-            let speed = 0.025 + hash01(i + 302) * 0.095;
-            let amp = 170.0 + hash01(i + 303) * 300.0;
-            let base_x = 70.0 + hash01(i + 304) * (VIEW_W - 140.0);
-            let x = base_x
-                + (t * speed + phase).sin() * amp
-                + (t * speed * 2.4 + phase * 1.7).cos() * 42.0;
-            let y = 80.0
-                + hash01(i + 305) * 280.0
-                + (t * (0.05 + hash01(i + 306) * 0.08) + phase).cos() * 62.0;
-            let r = (88.0 + hash01(i + 307) * 205.0
-                + 20.0 * (t * 0.35 + phase).sin())
-            .max(48.0);
-            let pulse = 0.45
-                + 0.55
-                    * (t * (0.18 + hash01(i + 308) * 0.55) + phase * 2.1)
-                        .sin()
-                        .max(0.0);
-            let (cr, cg, cb) = palette[i as usize % palette.len()];
-            let a = (0.022 + hash01(i + 309) * 0.030) * pulse;
-            let color = Color { r: cr, g: cg, b: cb, a };
-            let tex = &self.light_tex[i as usize % self.light_tex.len()];
-            draw_light(tex, x, y, r, color);
-            draw_light(
-                &self.light_tex[(i as usize + 1) % self.light_tex.len()],
-                x + r * 0.28,
-                y - r * 0.18,
-                r * 0.78,
-                Color { a: a * 0.9, ..color },
-            );
-            draw_light(
-                &self.light_tex[(i as usize + 2) % self.light_tex.len()],
-                x - r * 0.30,
-                y + r * 0.20,
-                r * 0.62,
-                Color { a: a * 0.8, ..color },
-            );
+        if self.sky.glow > 0.0 {
+            let palette = [
+                (0.55, 0.75, 1.00),
+                (0.48, 0.86, 0.86),
+                (0.72, 0.62, 1.00),
+                (0.92, 0.68, 0.46),
+                (0.44, 0.70, 1.00),
+            ];
+            for i in 0..5u32 {
+                let phase = hash01(i + 301) * std::f32::consts::TAU;
+                let speed = 0.025 + hash01(i + 302) * 0.095;
+                let amp = 170.0 + hash01(i + 303) * 300.0;
+                let base_x = 70.0 + hash01(i + 304) * (VIEW_W - 140.0);
+                let x = base_x
+                    + (t * speed + phase).sin() * amp
+                    + (t * speed * 2.4 + phase * 1.7).cos() * 42.0;
+                let y = 80.0
+                    + hash01(i + 305) * 280.0
+                    + (t * (0.05 + hash01(i + 306) * 0.08) + phase).cos() * 62.0;
+                let r = (88.0 + hash01(i + 307) * 205.0
+                    + 20.0 * (t * 0.35 + phase).sin())
+                .max(48.0);
+                let pulse = 0.45
+                    + 0.55
+                        * (t * (0.18 + hash01(i + 308) * 0.55) + phase * 2.1)
+                            .sin()
+                            .max(0.0);
+                let (cr, cg, cb) = palette[i as usize % palette.len()];
+                let a = (0.022 + hash01(i + 309) * 0.030) * pulse * self.sky.glow;
+                let color = Color { r: cr, g: cg, b: cb, a };
+                let tex = &self.light_tex[i as usize % self.light_tex.len()];
+                draw_light(tex, x, y, r, color);
+                draw_light(
+                    &self.light_tex[(i as usize + 1) % self.light_tex.len()],
+                    x + r * 0.28,
+                    y - r * 0.18,
+                    r * 0.78,
+                    Color { a: a * 0.9, ..color },
+                );
+                draw_light(
+                    &self.light_tex[(i as usize + 2) % self.light_tex.len()],
+                    x - r * 0.30,
+                    y + r * 0.20,
+                    r * 0.62,
+                    Color { a: a * 0.8, ..color },
+                );
+            }
         }
 
-        for i in 0..80u32 {
-            let base_x = hash01(i * 3 + 1) * VIEW_W;
-            let speed = 1.2 + hash01(i * 17 + 4) * 5.0;
-            let x = (base_x + t * speed) % VIEW_W;
-            let y = 12.0 + hash01(i * 7 + 5) * 300.0;
-            let phase = hash01(i * 13 + 2) * std::f32::consts::TAU;
-            let twinkle = 0.55 + 0.45 * (t * 1.3 + phase).sin();
-            let base_a = 0.22 + hash01(i * 11 + 9) * 0.6;
-            let r = 0.7 + hash01(i * 19 + 6) * 1.1;
-            draw_circle(x, y, r, Color {
-                r: 0.9,
-                g: 0.93,
-                b: 1.0,
-                a: base_a * twinkle,
-            });
+        if self.sky.stars > 0.0 {
+            for i in 0..80u32 {
+                let base_x = hash01(i * 3 + 1) * VIEW_W;
+                let speed = 1.2 + hash01(i * 17 + 4) * 5.0;
+                let x = (base_x + t * speed) % VIEW_W;
+                let y = 12.0 + hash01(i * 7 + 5) * 300.0;
+                let phase = hash01(i * 13 + 2) * std::f32::consts::TAU;
+                let twinkle = 0.55 + 0.45 * (t * 1.3 + phase).sin();
+                let base_a = 0.22 + hash01(i * 11 + 9) * 0.6;
+                let r = 0.7 + hash01(i * 19 + 6) * 1.1;
+                draw_circle(x, y, r, Color {
+                    r: 0.9,
+                    g: 0.93,
+                    b: 1.0,
+                    a: base_a * twinkle * self.sky.stars,
+                });
+            }
         }
 
-        draw_moon(t, &self.light_tex);
+        if self.sky.moon {
+            draw_moon(t, &self.light_tex);
+        }
+        if let Some((x, y, color)) = self.sky.sun {
+            draw_sun(x, y, color, &self.light_tex);
+        }
 
-        for i in 0..4u32 {
-            let w = 130.0 + hash01(i + 31) * 130.0;
+        for i in 0..self.sky.clouds {
+            let w = 85.0 + hash01(i + 31) * 95.0;
             let y = 58.0 + i as f32 * 42.0 + hash01(i + 61) * 26.0;
             let speed = 4.0 + i as f32 * 2.5;
             let span = VIEW_W + w * 2.0;
             let x = ((hash01(i + 91) * span + t * speed) % span) - w;
-            draw_cloud(x, y, w, 0.05 + hash01(i + 121) * 0.035);
+            let a = (0.90 + hash01(i + 121) * 0.10) * self.sky.cloud_alpha;
+            draw_cloud(i, x, y, w, a, self.sky.cloud_color);
         }
 
-        draw_skyline(t, &self.light_tex);
-        draw_street_lights(t, &self.light_tex);
+        draw_skyline(t, &self.light_tex, self.sky.night, self.sky.sun);
+        draw_street_lights(t, &self.light_tex, self.sky.night);
     }
 
     fn draw_ground(&self) {
+        let day = 1.0 - self.sky.night;
         draw_rectangle(
             0.0,
             GROUND_SY,
             SCREEN_W,
             SCREEN_H - GROUND_SY,
-            Color { r: 0.20, g: 0.15, b: 0.11, a: 1.0 },
+            mix(
+                Color { r: 0.20, g: 0.15, b: 0.11, a: 1.0 },
+                Color { r: 0.30, g: 0.25, b: 0.19, a: 1.0 },
+                day * 0.7,
+            ),
         );
         draw_rectangle(
             0.0,
             GROUND_SY - 2.0,
             SCREEN_W,
             10.0,
-            Color { r: 0.16, g: 0.17, b: 0.19, a: 1.0 },
+            mix(
+                Color { r: 0.16, g: 0.17, b: 0.19, a: 1.0 },
+                Color { r: 0.23, g: 0.24, b: 0.27, a: 1.0 },
+                day * 0.7,
+            ),
         );
         let mut x = 0.0;
         while x < SCREEN_W {
@@ -2234,8 +2614,8 @@ impl Game {
             let w = block.hx * 2.0 * PPM;
             let h = block.hy * 2.0 * PPM;
             let k = 0.90 + block.tint * 0.16;
-            let fill = Color { r: 0.72 * k, g: 0.55 * k, b: 0.33 * k, a: 1.0 };
-            let border = Color { r: 0.36 * k, g: 0.23 * k, b: 0.12 * k, a: 0.95 };
+            let fill = Color { r: 0.74 * k, g: 0.55 * k, b: 0.33 * k, a: 1.0 };
+            let border = Color { r: 0.32 * k, g: 0.20 * k, b: 0.10 * k, a: 0.95 };
 
             let params = DrawRectangleParams {
                 offset: vec2(0.5, 0.5),
@@ -2252,7 +2632,9 @@ impl Game {
             self.draw_block_detail(block, sx, sy, w, h, angle, k);
 
             let letter = block.id.to_string();
-            let size = (h * 0.45).clamp(18.0, 40.0);
+            let size = (h * 0.44).clamp(18.0, 38.0);
+            draw_circle(sx, sy, size * 0.54, Color { r: 0.35 * k, g: 0.22 * k, b: 0.12 * k, a: 0.22 });
+            text_center(&letter, sx + 1.2, sy + size * 0.36 + 1.2, size, Color { r: 0.22 * k, g: 0.14 * k, b: 0.07 * k, a: 0.70 });
             text_center(&letter, sx, sy + size * 0.36, size, C_INK);
         }
     }
@@ -2264,95 +2646,131 @@ impl Game {
         sy: f32,
         w: f32,
         h: f32,
-        _angle: f32,
+        angle: f32,
         k: f32,
     ) {
-        let ancho = w.min(h * 1.4);
-        let alto = h.min(w * 1.4);
-        let seed = (block.id as u32).wrapping_mul(2654435761);
-        let es_viga = w > h * 1.6;
-        let es_bajo = block.hy < 0.32;
+        let cos_a = angle.cos();
+        let sin_a = angle.sin();
+        let rot = |lx: f32, ly: f32| vec2(sx + lx * cos_a - ly * sin_a, sy + lx * sin_a + ly * cos_a);
 
-        if es_viga {
-            let truss = Color { r: 0.30 * k, g: 0.22 * k, b: 0.13 * k, a: 0.55 };
-            let n = ((w / 26.0).round() as usize).clamp(2, 9);
-            for i in 0..n {
-                let t = (i as f32 + 0.5) / n as f32;
-                let x = sx - w * 0.5 + w * t;
+        let seed = (block.id as u32).wrapping_mul(2654435761);
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+
+        let num_planks = if h >= w * 1.35 {
+            4
+        } else if h >= 46.0 {
+            3
+        } else {
+            2
+        };
+
+        let groove_col = Color { r: 0.29 * k, g: 0.18 * k, b: 0.09 * k, a: 0.85 };
+        let hi_col = Color { r: 0.88 * k, g: 0.70 * k, b: 0.46 * k, a: 0.42 };
+        let grain_col = Color { r: 0.50 * k, g: 0.34 * k, b: 0.18 * k, a: 0.32 };
+        let nail_col = Color { r: 0.18, g: 0.15, b: 0.12, a: 0.95 };
+        let nail_glint = Color { r: 0.86, g: 0.86, b: 0.90, a: 0.85 };
+
+        for i in 0..num_planks {
+            let y0 = -hh + h * (i as f32 / num_planks as f32);
+            let y1 = -hh + h * ((i + 1) as f32 / num_planks as f32);
+            let ph = y1 - y0;
+            let mid_y = (y0 + y1) * 0.5;
+
+            let ptint = hash01(seed.wrapping_add(i as u32 * 43));
+            if ptint > 0.48 {
+                let tone = (ptint - 0.48) * 0.16;
+                let pcol = if ptint > 0.74 {
+                    Color { r: 1.0, g: 0.94, b: 0.82, a: tone }
+                } else {
+                    Color { r: 0.08, g: 0.05, b: 0.02, a: tone }
+                };
+                let p0 = rot(-hw + 2.0, y0 + 1.0);
+                let p1 = rot(hw - 2.0, y0 + 1.0);
+                let p2 = rot(hw - 2.0, y1 - 1.0);
+                let p3 = rot(-hw + 2.0, y1 - 1.0);
+                draw_triangle(p0, p1, p2, pcol);
+                draw_triangle(p0, p2, p3, pcol);
+            }
+
+            for g in 0..2 {
+                let gy = y0 + ph * (0.30 + 0.40 * g as f32);
+                let wave = (hash01(seed.wrapping_add(i as u32 * 7 + g as u32 * 13)) - 0.5) * 2.8;
                 draw_line(
-                    x,
-                    sy - alto * 0.5,
-                    x + w / n as f32 * 0.5,
-                    sy + alto * 0.5,
-                    1.6,
-                    truss,
-                );
-                draw_line(
-                    x + w / n as f32 * 0.5,
-                    sy - alto * 0.5,
-                    x,
-                    sy + alto * 0.5,
-                    1.6,
-                    truss,
+                    rot(-hw + 3.0, gy).x,
+                    rot(-hw + 3.0, gy).y,
+                    rot(hw - 3.0, gy + wave).x,
+                    rot(hw - 3.0, gy + wave).y,
+                    1.1,
+                    grain_col,
                 );
             }
-            let flange = Color { r: 0.26 * k, g: 0.19 * k, b: 0.11 * k, a: 0.75 };
-            draw_rectangle(sx - w * 0.5, sy - alto * 0.5, w, 3.0, flange);
-            draw_rectangle(sx - w * 0.5, sy + alto * 0.5 - 3.0, w, 3.0, flange);
-        } else if es_bajo {
-            let slab = Color { r: 0.28 * k, g: 0.21 * k, b: 0.12 * k, a: 0.5 };
-            let n = ((ancho / 30.0).round() as usize).clamp(2, 7);
+
+            if i + 1 < num_planks {
+                let g0 = rot(-hw + 1.5, y1);
+                let g1 = rot(hw - 1.5, y1);
+                draw_line(g0.x, g0.y, g1.x, g1.y, 1.8, groove_col);
+                let h0 = rot(-hw + 2.5, y1 + 1.2);
+                let h1 = rot(hw - 2.5, y1 + 1.2);
+                draw_line(h0.x, h0.y, h1.x, h1.y, 1.0, hi_col);
+            }
+
+            let nl = rot(-hw + 4.5, mid_y);
+            draw_circle(nl.x, nl.y, 1.8, nail_col);
+            draw_circle(nl.x - 0.5 * cos_a, nl.y - 0.5 * sin_a, 0.7, nail_glint);
+            let nr = rot(hw - 4.5, mid_y);
+            draw_circle(nr.x, nr.y, 1.8, nail_col);
+            draw_circle(nr.x - 0.5 * cos_a, nr.y - 0.5 * sin_a, 0.7, nail_glint);
+        }
+
+        let knot_plank = (seed % num_planks as u32) as usize;
+        let ky0 = -hh + h * (knot_plank as f32 / num_planks as f32);
+        let ky1 = -hh + h * ((knot_plank + 1) as f32 / num_planks as f32);
+        let kx = (hash01(seed + 31) - 0.5) * (w - 24.0);
+        let ky = (ky0 + ky1) * 0.5 + (hash01(seed + 33) - 0.5) * 4.0;
+        let kp = rot(kx, ky);
+        draw_circle(kp.x, kp.y, 3.2, Color { r: 0.38 * k, g: 0.24 * k, b: 0.11 * k, a: 0.55 });
+        draw_circle(kp.x, kp.y, 1.8, Color { r: 0.20 * k, g: 0.12 * k, b: 0.05 * k, a: 0.85 });
+        draw_circle(kp.x - 0.6 * cos_a, kp.y - 0.6 * sin_a, 0.7, hi_col);
+
+        let es_viga = w > h * 1.5;
+        if es_viga {
+            let truss_col = Color { r: 0.28 * k, g: 0.18 * k, b: 0.09 * k, a: 0.60 };
+            let n = ((w / 28.0).round() as usize).clamp(2, 8);
             for i in 0..n {
-                let t = (i as f32 + 0.5) / n as f32;
-                let x = sx - ancho * 0.5 + ancho * t;
-                draw_line(x, sy - alto * 0.42, x, sy + alto * 0.42, 1.4, slab);
+                let x0 = -hw + w * (i as f32 / n as f32);
+                let x1 = -hw + w * ((i + 1) as f32 / n as f32);
+                let p0 = rot(x0, -hh + 3.0);
+                let p1 = rot(x1, hh - 3.0);
+                draw_line(p0.x, p0.y, p1.x, p1.y, 1.5, truss_col);
+                let p2 = rot(x1, -hh + 3.0);
+                let p3 = rot(x0, hh - 3.0);
+                draw_line(p2.x, p2.y, p3.x, p3.y, 1.5, truss_col);
             }
         } else {
-            let filas = ((alto / 26.0).round() as usize).clamp(1, 6);
-            let mortero = Color { r: 0.33 * k, g: 0.24 * k, b: 0.13 * k, a: 0.42 };
-            for i in 1..=filas {
-                let y = sy - alto * 0.5 + alto * (i as f32 / (filas + 1) as f32);
-                draw_line(sx - ancho * 0.5 + 2.0, y, sx + ancho * 0.5 - 2.0, y, 1.3, mortero);
-            }
-            let cols = ((ancho / 24.0).round() as usize).clamp(1, 5);
-            for i in 1..cols {
-                let x = sx - ancho * 0.5 + ancho * (i as f32 / cols as f32);
-                draw_line(x, sy - alto * 0.5 + 2.0, x, sy + alto * 0.5 - 2.0, 1.1, mortero);
-            }
-
-            let ventana = Color { r: 0.16, g: 0.20, b: 0.27, a: 0.85 };
-            let marco = Color { r: 0.30 * k, g: 0.22 * k, b: 0.12 * k, a: 0.9 };
-            let ww = (ancho * 0.30).min(16.0);
-            let wh = (alto * 0.30).min(18.0);
-            if ww > 6.0 && wh > 6.0 {
-                let filas_v = if alto > 70.0 { 2 } else { 1 };
-                for f in 0..filas_v {
-                    let oy = if filas_v == 2 {
-                        (f as f32 - 0.5) * alto * 0.32
-                    } else {
-                        0.0
-                    };
-                    let wx = sx - ww * 0.5;
-                    let wy = sy + oy - wh * 0.5;
-                    draw_rectangle(wx, wy, ww, wh, ventana);
-                    draw_rectangle_lines(wx, wy, ww, wh, 1.6, marco);
-                }
+            let corner_w = (w * 0.20).clamp(5.0, 10.0);
+            let corner_h = (h * 0.20).clamp(5.0, 10.0);
+            let ccol = Color { r: 0.30 * k, g: 0.20 * k, b: 0.11 * k, a: 0.70 };
+            let corners = [
+                (-hw + 2.0, -hh + 2.0, 1.0, 1.0),
+                (hw - 2.0, -hh + 2.0, -1.0, 1.0),
+                (-hw + 2.0, hh - 2.0, 1.0, -1.0),
+                (hw - 2.0, hh - 2.0, -1.0, -1.0),
+            ];
+            for (cx, cy, dx, dy) in corners {
+                let p0 = rot(cx, cy);
+                let p1 = rot(cx + corner_w * dx, cy);
+                let p2 = rot(cx, cy + corner_h * dy);
+                draw_triangle(p0, p1, p2, ccol);
             }
         }
 
-        if hash01(seed) > 0.62 {
-            let grieta = Color { r: 0.22 * k, g: 0.16 * k, b: 0.09 * k, a: 0.75 };
-            let ox = (hash01(seed + 7) - 0.5) * ancho * 0.6;
-            let oy = (hash01(seed + 13) - 0.5) * alto * 0.6;
-            draw_line(
-                sx + ox,
-                sy + oy - alto * 0.25,
-                sx + ox + alto * 0.14,
-                sy + oy + alto * 0.22,
-                1.5,
-                grieta,
-            );
-        }
+        let p_top_l = rot(-hw + 2.5, -hh + 2.5);
+        let p_top_r = rot(hw - 2.5, -hh + 2.5);
+        draw_line(p_top_l.x, p_top_l.y, p_top_r.x, p_top_r.y, 1.2, hi_col);
+        let p_bot_l = rot(-hw + 2.5, hh - 2.5);
+        let p_bot_r = rot(hw - 2.5, hh - 2.5);
+        draw_line(p_bot_l.x, p_bot_l.y, p_bot_r.x, p_bot_r.y, 1.2, groove_col);
     }
 
     fn draw_particles(&self, shake: (f32, f32)) {
@@ -2429,18 +2847,18 @@ impl Game {
             draw_text(word, 28.0 + demi_w, 54.0, size, C_ACCENT);
         }
 
-        draw_text(self.level().name, 30.0, 86.0, 18.0, C_DIM);
+        text_shadow(self.level().name, 30.0, 86.0, 18.0, C_DIM);
 
         let puzzle = format!("{}{}", tr("puzzle"), puzzle_number());
-        draw_text(&puzzle, 30.0, 108.0, 18.0, C_WHITE);
+        text_shadow(&puzzle, 30.0, 108.0, 18.0, C_WHITE);
         let lvl = format!("{}{} {}{}", tr("level"), self.level_idx + 1, tr("of"), LEVELS.len());
-        draw_text(&lvl, 30.0, 130.0, 18.0, C_WHITE);
+        text_shadow(&lvl, 30.0, 130.0, 18.0, C_WHITE);
         let peak = level_peak_height(self.level());
-        draw_text(&format!("{:.1} m", peak), 30.0, 152.0, 16.0, C_WHITE);
+        text_shadow(&format!("{:.1} m", peak), 30.0, 152.0, 16.0, C_WHITE);
 
         if self.phase == Phase::Planning {
             if self.selection.len() == SOLUTION_LEN {
-                text_center(
+                text_center_shadow(
                     tr("ready_to_detonate"),
                     VIEW_W / 2.0,
                     560.0,
@@ -2449,7 +2867,7 @@ impl Game {
                 );
             } else {
                 let msg = format!("{}{}", self.selection.len(), tr("blocks_loaded"));
-                draw_text(&msg, 30.0, 560.0, 19.0, C_DIM);
+                text_shadow(&msg, 30.0, 560.0, 19.0, C_DIM);
             }
         }
 
@@ -2490,7 +2908,7 @@ impl Game {
             } else {
                 (tr("verdict_standing"), C_YELLOW_BORDER)
             };
-            text_center(&txt, VIEW_W / 2.0, 512.0, 19.0, color);
+            text_center_shadow(&txt, VIEW_W / 2.0, 512.0, 19.0, color);
         }
         if self.toast_timer > 0.0 && !self.toast_msg.is_empty() {
             let alpha = (self.toast_timer / 0.5).min(1.0);
@@ -2805,17 +3223,25 @@ impl Game {
                 Color { r: C_ACCENT.r, g: C_ACCENT.g, b: C_ACCENT.b, a: glow },
             );
         }
+
+        text_right(
+            &format!("v{}", env!("CARGO_PKG_VERSION")),
+            1262.0,
+            676.0,
+            11.0,
+            C_FAINT,
+        );
     }
 
     fn draw_overlays(&self) {
         match self.phase {
             Phase::Resetting => {
                 let t = 1.0 - (self.reset_timer / RESET_TIME).clamp(0.0, 1.0);
-                draw_rectangle(0.0, 0.0, VIEW_W, SCREEN_H, Color {
+                draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color {
                     r: 0.0,
                     g: 0.0,
                     b: 0.0,
-                    a: 0.42,
+                    a: 0.50,
                 });
                 text_center(
                     tr("rebuilding"),
@@ -2828,7 +3254,7 @@ impl Game {
                 draw_rectangle(VIEW_W / 2.0 - 140.0, 356.0, 280.0 * t, 10.0, C_ACCENT);
             }
             Phase::Won | Phase::Lost => {
-                draw_rectangle(0.0, 0.0, VIEW_W, SCREEN_H, Color {
+                draw_rectangle(0.0, 0.0, SCREEN_W, SCREEN_H, Color {
                     r: 0.0,
                     g: 0.0,
                     b: 0.0,
@@ -2927,7 +3353,7 @@ fn feedback_style(fb: Feedback) -> (Color, Color) {
 
 fn window_conf() -> Conf {
     Conf {
-        window_title: "Demoliword".to_owned(),
+        window_title: format!("Demoliword v{}", env!("CARGO_PKG_VERSION")),
         window_width: 1600,
         window_height: 900,
         high_dpi: true,
@@ -2998,7 +3424,7 @@ mod tests {
 
     #[test]
     fn el_feedback_describe_el_papel_del_bloque() {
-        let level = &LEVELS[0]; // LA TORRE: cadena A-E + sueltos F,G,H
+        let level = &LEVELS[0];
         let guess = ['A', 'D', 'E', 'F', 'H'];
         let fb = evaluate(level, &guess);
         assert_eq!(fb[0], Feedback::Green, "A sostiene a B: es llave");
@@ -3298,7 +3724,7 @@ mod tests {
                     guess[i] = ids[*j];
                 }
                 if guess.iter().all(|g| core.contains(g)) {
-                    continue; // esta es la respuesta correcta
+                    continue;
                 }
                 let fb = evaluate(level, &guess);
                 let bloques_correctos = !fb.iter().any(|f| *f == Feedback::Gray);
@@ -3554,5 +3980,20 @@ mod tests {
                 level.name
             );
         }
+    }
+
+    #[test]
+    fn el_cielo_sigue_la_hora_y_el_clima() {
+        let clear = (0..1000u32).find(|d| hash01(*d) >= 0.30).unwrap() as i64;
+        let cloudy = (0..1000u32).find(|d| hash01(*d) < 0.30).unwrap() as i64;
+
+        assert_eq!(sky_kind(clear, 3), SkyKind::Night);
+        assert_eq!(sky_kind(clear, 22), SkyKind::Night);
+        assert_eq!(sky_kind(clear, 9), SkyKind::Day);
+        assert_eq!(sky_kind(clear, 14), SkyKind::Afternoon);
+        assert_eq!(sky_kind(clear, 18), SkyKind::Sunset);
+        assert_eq!(sky_kind(cloudy, 9), SkyKind::Overcast);
+        assert_eq!(sky_kind(cloudy, 18), SkyKind::Overcast);
+        assert_eq!(sky_kind(cloudy, 23), SkyKind::Night);
     }
 }

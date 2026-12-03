@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Demoliword - puzzle diario de demolicion: colapsa la estructura con 5 cargas en orden.">
+<meta name="description" content="Demoliword - puzzle diario de demolicion: encuentra los 5 bloques clave y colapsa la estructura.">
 <title>Demoliword · Puzzle diario de demolicion</title>
 <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
 <style>
@@ -331,6 +331,7 @@
     function injectDailySeed() {
       const daysSinceEpoch = Math.floor(Date.now() / 86400000);
       callWasm('set_daily_seed', daysSinceEpoch);
+      callWasm('set_local_hour', new Date().getHours());
     }
 
     function syncLanguage() {

@@ -1,9 +1,9 @@
 [package]
 name = "demoliword"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Daily demolition puzzle: collapse the structure with 5 charges in the right order (physical Wordle)."
+description = "Daily demolition puzzle: collapse the structure by picking the 5 load-bearing charges (physical Wordle)."
 repository = "https://github.com/krppd/demoliword"
 
 [dependencies]
