@@ -1,0 +1,22 @@
+{
+  "name": "Demoliword",
+  "short_name": "Demoliword",
+  "description": "Daily demolition puzzle: collapse the structure by picking the 5 load-bearing charges.",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "assets/favicon.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

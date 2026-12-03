@@ -4,8 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Demoliword - puzzle diario de demolicion: encuentra los 5 bloques clave y colapsa la estructura.">
+<meta name="theme-color" content="#000000">
 <title>Demoliword · Puzzle diario de demolicion</title>
 <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="assets/logo.png">
 <style>
   :root {
     --bg: #000000;
@@ -288,12 +291,12 @@
         <div id="web-yellow"><span class="y">Amarillo</span> · solo se apoya</div>
         <div id="web-gray"><span class="gr">Gris</span> · suelto en el piso</div>
       </div>
-      <button id="share-btn" class="share-btn" style="display:none;margin-top:14px;">Compartir resultado</button>
+      <button id="share-btn" type="button" class="share-btn" style="display:none;margin-top:14px;" aria-live="polite">Compartir resultado</button>
     </aside>
 
     <div class="stage">
       <div class="frame">
-        <canvas id="glcanvas" tabindex="1"></canvas>
+        <canvas id="glcanvas" tabindex="1" aria-label="Demoliword game" role="img"></canvas>
       </div>
     </div>
   </div>
@@ -361,6 +364,7 @@
 
     function setLang(lang) {
       currentLang = lang;
+      document.documentElement.lang = lang;
       const t = TR[lang];
       document.getElementById('web-subtitle').textContent = t.subtitle;
       document.getElementById('web-howto').textContent = t.howto;
@@ -420,6 +424,9 @@
       loadDailySave();
       scheduleFit();
     });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
   </script>
   <script>
     let audioCtx = null;
