@@ -2454,6 +2454,32 @@ impl Game {
         }
     }
 
+    fn block_at_view(&self, mx: f32, my: f32) -> Option<char> {
+        let (sx_off, sy_off) = self.shake_offset();
+        for block in &self.world.blocks {
+            if !block.alive {
+                continue;
+            }
+            let Some(body) = self.world.bodies.get(block.handle) else {
+                continue;
+            };
+            let p = body.translation();
+            let angle = body.rotation().angle();
+            let (sx, sy) = w2s(p.x, p.y);
+            let (sx, sy) = (sx + sx_off, sy + sy_off);
+            let dx = mx - sx;
+            let dy = my - sy;
+            let c = angle.cos();
+            let s = angle.sin();
+            let lx = dx * c + dy * s;
+            let ly = -dx * s + dy * c;
+            if lx.abs() <= block.hx * PPM && ly.abs() <= block.hy * PPM {
+                return Some(block.id);
+            }
+        }
+        None
+    }
+
     fn handle_input(&mut self, _dt: f32) {
         for (i, key) in [
             KeyCode::Key1,
@@ -2539,6 +2565,11 @@ impl Game {
                 }
 
                 if click {
+                    if mx < VIEW_W {
+                        if let Some(ch) = self.block_at_view(mx, my) {
+                            self.push_letter(ch);
+                        }
+                    }
                     for i in 0..8usize {
                         let (bx, by, bw, bh) = letter_rect(i);
                         if inside(bx, by, bw, bh, mx, my) {
