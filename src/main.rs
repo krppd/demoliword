@@ -480,6 +480,43 @@ fn emit_sound(id: i32) {
     SOUND_QUEUE[write % SOUND_QUEUE_LEN].store(id, Ordering::Relaxed);
 }
 
+static SAVE_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static LOAD_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static LOAD_PENDING: AtomicU8 = AtomicU8::new(0);
+
+#[no_mangle]
+pub extern "C" fn daily_save_ptr() -> *const u8 {
+    if let Ok(s) = SAVE_JSON.lock() {
+        s.as_ptr()
+    } else {
+        std::ptr::null()
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn daily_save_len() -> usize {
+    if let Ok(s) = SAVE_JSON.lock() {
+        s.len()
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn daily_load(ptr: *const u8, len: usize) {
+    if ptr.is_null() || len == 0 || len > 4096 {
+        return;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        if let Ok(mut slot) = LOAD_JSON.lock() {
+            slot.clear();
+            slot.push_str(s);
+            LOAD_PENDING.store(1, Ordering::Relaxed);
+        }
+    }
+}
+
 fn days_since_epoch() -> i64 {
     current_day().unwrap_or(0)
 }
@@ -2049,6 +2086,99 @@ impl Game {
     }
 
 
+    fn sync_save(&self) {
+        if !self.is_daily_level() {
+            return;
+        }
+        let day = days_since_epoch();
+        let st = self.state();
+        let won = matches!(self.phase, Phase::Won);
+        let lost = matches!(self.phase, Phase::Lost);
+        let mut out = format!("v1|{}|{}|{}|{}", day, st.attempts_used, won as u8, lost as u8);
+        for (guess, fb) in &st.history {
+            out.push('|');
+            for c in guess {
+                out.push(*c);
+            }
+            out.push(':');
+            for f in fb {
+                out.push(match f {
+                    Feedback::Green => 'G',
+                    Feedback::Yellow => 'Y',
+                    Feedback::Gray => 'X',
+                });
+            }
+        }
+        if let Ok(mut slot) = SAVE_JSON.lock() {
+            slot.clear();
+            slot.push_str(&out);
+        }
+    }
+
+    fn apply_loaded_save(&mut self) {
+        if LOAD_PENDING.swap(0, Ordering::Relaxed) == 0 {
+            return;
+        }
+        let data = if let Ok(s) = LOAD_JSON.lock() {
+            s.clone()
+        } else {
+            return;
+        };
+        if data.is_empty() {
+            return;
+        }
+        let parts: Vec<&str> = data.split('|').collect();
+        if parts.len() < 5 || parts[0] != "v1" {
+            return;
+        }
+        let Ok(day) = parts[1].parse::<i64>() else { return; };
+        if day != days_since_epoch() {
+            return;
+        }
+        let Ok(attempts) = parts[2].parse::<usize>() else { return; };
+        let won = parts[3] == "1";
+        let lost = parts[4] == "1";
+        if !self.is_daily_level() {
+            return;
+        }
+        let st = self.state_mut();
+        st.attempts_used = attempts.min(MAX_ATTEMPTS);
+        st.history.clear();
+        for row in parts.iter().skip(5) {
+            let Some((g, f)) = row.split_once(':') else { continue; };
+            let gchars: Vec<char> = g.chars().collect();
+            let fchars: Vec<char> = f.chars().collect();
+            if gchars.len() != SOLUTION_LEN || fchars.len() != SOLUTION_LEN {
+                continue;
+            }
+            let mut guess = ['A'; SOLUTION_LEN];
+            let mut fb = [Feedback::Gray; SOLUTION_LEN];
+            for i in 0..SOLUTION_LEN {
+                guess[i] = gchars[i];
+                fb[i] = match fchars[i] {
+                    'G' => Feedback::Green,
+                    'Y' => Feedback::Yellow,
+                    _ => Feedback::Gray,
+                };
+            }
+            st.history.push((guess, fb));
+        }
+        if won {
+            self.phase = Phase::Won;
+            self.next_phase = Phase::Won;
+        } else if lost || st.attempts_used >= MAX_ATTEMPTS {
+            self.phase = Phase::Lost;
+            self.next_phase = Phase::Lost;
+        } else {
+            self.phase = Phase::Planning;
+            self.next_phase = Phase::Planning;
+        }
+        self.selection.clear();
+        self.reveal_row = None;
+        self.reveal_t = 0.0;
+        self.sync_save();
+    }
+
     fn toast(&mut self, msg: &str) {
         self.toast_msg = msg.to_string();
         self.toast_timer = 1.7;
@@ -2138,6 +2268,7 @@ impl Game {
         } else {
             Phase::Resetting
         };
+        self.sync_save();
         self.phase = Phase::Revealing;
     }
 
@@ -2247,6 +2378,7 @@ impl Game {
             }
         }
 
+        self.apply_loaded_save();
         self.handle_input(dt);
 
         if self.toast_timer > 0.0 {
@@ -2303,8 +2435,8 @@ impl Game {
                     self.phase = self.next_phase;
                     self.reveal_row = None;
                     match self.phase {
-                        Phase::Won => {}
-                        Phase::Lost => {}
+                        Phase::Won => { self.sync_save(); }
+                        Phase::Lost => { self.sync_save(); }
                         Phase::Resetting => { self.reset_timer = RESET_TIME; }
                         _ => {}
                     }
