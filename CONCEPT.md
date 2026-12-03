@@ -55,30 +55,30 @@ the game paints green/yellow/gray per turn and per block, Wordle-style.
 
 ## State
 - Per-level attempt state; switching levels keeps progress.
-- Daily result not yet persisted (localStorage planned).
+- Daily result and attempt history persisted in localStorage (`demoliword_daily_v1`).
+- Daily completion can be shared as a Wordle-style emoji grid.
 
 ## Already shipped (current main)
 - i32 seed (JS BigInt fix), per-level state, daily lock, attempt limit (3),
   i18n, sound queue, atomics, no comments in source.
 - Physics-as-authority redesign, support-graph feedback, generated daily
   puzzles, 11 archetypes, block detail rendering, legend.
-- 20/20 tests, clean build native + wasm, no warnings.
+- Daily persistence in localStorage, share button, replay of the correct solution.
+- Tap/click block selection in scene, basic PWA manifest/service worker, mobile viewport/a11y polish.
+- 20/20 tests, clean build native + wasm.
 
 ## Candidate features / open questions for other AIs
-1. Persistence: localStorage for daily result, streak, best score; share button
-   (Wordle-style emoji grid of the demolition).
-2. Accessibility: keyboard-only play, screen-reader labels, reduced-motion.
-3. Difficulty tuning: MAX_ATTEMPTS (currently 3), structure variety, seed
-   validation thresholds.
+1. Persistence: streak, best score, stats history (daily result persistence already shipped).
+2. Accessibility: deeper keyboard-only flow audit, screen-reader labels, richer reduced-motion support.
+3. Difficulty tuning: MAX_ATTEMPTS (currently 3), structure variety, seed validation thresholds.
 4. New archetypes / 3D-ish depth, materials with different friction/mass.
 5. Hints system (reveal one block's role) with penalty.
 6. Leaderboard / daily seed sharing across players.
-7. Mobile touch: tap-to-select, swipe; viewport meta, 100vh fix.
-8. Visual polish: particles, debris, camera shake, sound design.
+7. Mobile touch: gesture polish beyond tap-to-select; swipe affordances.
+8. Visual polish: more particles/debris/camera shake/sound design iteration.
 9. Analytics: solve-rate telemetry (anonymous) to tune difficulty.
-10. Offline/PWA: service worker, installable.
+10. PWA: richer offline strategy, update UX, install prompts.
 11. Localization beyond ES/EN.
-12. Replay: animate the correct demolition after a win/loss.
 
 ## Constraints / conventions
 - No comments in source code (project convention).
