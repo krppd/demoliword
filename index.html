@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Demoliword - puzzle diario de demolicion: colapsa la estructura con 5 cargas en orden.">
+<meta name="description" content="Demoliword - puzzle diario de demolicion: encuentra los 5 bloques clave y colapsa la estructura.">
+<meta name="theme-color" content="#000000">
 <title>Demoliword · Puzzle diario de demolicion</title>
 <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="assets/logo.png">
 <style>
   :root {
     --bg: #000000;
@@ -89,6 +92,18 @@
   }
   .lang-btn:hover { color: var(--text); background: #1a1f2a; }
   .lang-btn.active { color: var(--accent); background: #1a1f2a; font-weight: 600; }
+  .share-btn {
+    padding: 8px 14px;
+    font-size: 12px;
+    font-family: inherit;
+    color: #14100a;
+    background: var(--accent);
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 700;
+  }
+  .share-btn:hover { filter: brightness(1.08); }
 
   .main {
     flex: 1 1 auto;
@@ -276,11 +291,12 @@
         <div id="web-yellow"><span class="y">Amarillo</span> · solo se apoya</div>
         <div id="web-gray"><span class="gr">Gris</span> · suelto en el piso</div>
       </div>
+      <button id="share-btn" type="button" class="share-btn" style="display:none;margin-top:14px;" aria-live="polite">Compartir resultado</button>
     </aside>
 
     <div class="stage">
       <div class="frame">
-        <canvas id="glcanvas" tabindex="1"></canvas>
+        <canvas id="glcanvas" tabindex="1" aria-label="Demoliword game" role="img"></canvas>
       </div>
     </div>
   </div>
@@ -299,8 +315,8 @@
         green: "<span class=\"g\">Verde</span> · sostiene a otro bloque",
         yellow: "<span class=\"y\">Amarillo</span> · solo se apoya",
         gray: "<span class=\"gr\">Gris</span> · suelto en el piso",
-        win: "¡COLAPSO PERFECTO! Vuelve mañana para otro puzzle.",
-        lose: "SE ACABARON LAS CARGAS. Vuelve mañana para intentarlo de nuevo."
+        share: "Compartir resultado",
+        copied: "Copiado"
       },
       en: {
         subtitle: "Daily demolition puzzle",
@@ -313,8 +329,8 @@
         green: "<span class=\"g\">Green</span> · holds up another block",
         yellow: "<span class=\"y\">Yellow</span> · only resting on others",
         gray: "<span class=\"gr\">Gray</span> · loose on the ground",
-        win: "PERFECT COLLAPSE! Come back tomorrow for another puzzle.",
-        lose: "OUT OF CHARGES. Come back tomorrow to try again."
+        share: "Share result",
+        copied: "Copied"
       }
     };
 
@@ -331,6 +347,7 @@
     function injectDailySeed() {
       const daysSinceEpoch = Math.floor(Date.now() / 86400000);
       callWasm('set_daily_seed', daysSinceEpoch);
+      callWasm('set_local_hour', new Date().getHours());
     }
 
     function syncLanguage() {
@@ -347,6 +364,7 @@
 
     function setLang(lang) {
       currentLang = lang;
+      document.documentElement.lang = lang;
       const t = TR[lang];
       document.getElementById('web-subtitle').textContent = t.subtitle;
       document.getElementById('web-howto').textContent = t.howto;
@@ -358,6 +376,8 @@
       document.getElementById('web-green').innerHTML = t.green;
       document.getElementById('web-yellow').innerHTML = t.yellow;
       document.getElementById('web-gray').innerHTML = t.gray;
+      const shareBtn = document.getElementById('share-btn');
+      if (shareBtn && !shareBtn.dataset.copied) shareBtn.textContent = t.share;
       document.querySelectorAll('.lang-btn').forEach(b => b.classList.toggle('active', b.dataset.lang === lang));
       callWasm('set_language', lang === 'es' ? 0 : 1);
     }
@@ -401,8 +421,12 @@
     waitForWasm(() => {
       injectDailySeed();
       syncLanguage();
+      loadDailySave();
       scheduleFit();
     });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
   </script>
   <script>
     let audioCtx = null;
@@ -463,7 +487,97 @@
       4: window.playWin,
       5: window.playLose,
       6: window.playToast,
+      7: window.playCollapse,
     };
+
+    function loadDailySave() {
+      if (typeof wasm_exports === 'undefined' || !wasm_exports) return;
+      if (typeof wasm_exports.daily_load !== 'function') return;
+      const day = Math.floor(Date.now() / 86400000);
+      const raw = localStorage.getItem('demoliword_daily_v1');
+      if (!raw) return;
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch (_) { return; }
+      if (!parsed || parsed.day !== day || typeof parsed.save !== 'string') return;
+      const bytes = new TextEncoder().encode(parsed.save);
+      if (bytes.length === 0) return;
+      const ptr = wasm_exports.allocate_vec_u8(bytes.length);
+      const mem = new Uint8Array((window.wasmMemory||wasm_memory).buffer, ptr, bytes.length);
+      mem.set(bytes);
+      wasm_exports.daily_load(ptr, bytes.length);
+    }
+
+    let lastSave = '';
+    function parseSave(save) {
+      const parts = save.split('|');
+      if (parts.length < 5 || parts[0] !== 'v1') return null;
+      const day = parseInt(parts[1], 10);
+      const attempts = parseInt(parts[2], 10);
+      const won = parts[3] === '1';
+      const lost = parts[4] === '1';
+      const rows = parts.slice(5).map(r => {
+        const [g, f] = r.split(':');
+        if (!f) return null;
+        return f.split('').map(ch => ch === 'G' ? '🟩' : ch === 'Y' ? '🟨' : '⬜').join('');
+      }).filter(Boolean);
+      return { day, attempts, won, lost, rows };
+    }
+    function updateShareButton(save) {
+      const btn = document.getElementById('share-btn');
+      if (!btn) return;
+      const p = parseSave(save);
+      if (!p || (!p.won && !p.lost)) { btn.style.display = 'none'; return; }
+      btn.style.display = 'inline-block';
+    }
+    function buildShareText() {
+      const raw = localStorage.getItem('demoliword_daily_v1');
+      if (!raw) return '';
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch (_) { return ''; }
+      const p = parseSave(parsed.save || '');
+      if (!p) return '';
+      const puzzle = Math.max(0, p.day - 20454);
+      const score = p.won ? String(p.attempts) : 'X';
+      const lines = [`Demoliword #${puzzle} ${score}/3`, '', ...p.rows];
+      return lines.join('\n');
+    }
+    async function shareResult() {
+      const text = buildShareText();
+      if (!text) return;
+      const btn = document.getElementById('share-btn');
+      try {
+        if (navigator.share) {
+          await navigator.share({ text });
+        } else {
+          await navigator.clipboard.writeText(text);
+        }
+        if (btn) {
+          btn.dataset.copied = '1';
+          btn.textContent = TR[currentLang].copied;
+          setTimeout(() => { btn.dataset.copied = ''; btn.textContent = TR[currentLang].share; }, 1500);
+        }
+      } catch (_) {}
+    }
+    document.getElementById('share-btn').addEventListener('click', shareResult);
+    function pollDailySave() {
+      if (typeof wasm_exports === 'undefined' || !wasm_exports) return;
+      if (typeof wasm_exports.daily_save_ptr !== 'function') return;
+      const len = wasm_exports.daily_save_len();
+      if (len <= 0) return;
+      const ptr = wasm_exports.daily_save_ptr();
+      const bytes = new Uint8Array((window.wasmMemory||wasm_memory).buffer, ptr, len);
+      const save = new TextDecoder().decode(bytes);
+      updateShareButton(save);
+      if (save === lastSave) return;
+      lastSave = save;
+      const day = Math.floor(Date.now() / 86400000);
+      try {
+        localStorage.setItem('demoliword_daily_v1', JSON.stringify({ day, save }));
+      } catch (_) {}
+    }
+
+    setInterval(pollDailySave, 500);
+
     setInterval(() => {
       if (typeof wasm_exports === 'undefined' || !wasm_exports) return;
       if (typeof wasm_exports.take_sound_event !== 'function') return;
