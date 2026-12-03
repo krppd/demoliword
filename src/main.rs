@@ -2126,6 +2126,9 @@ impl Game {
         self.reveal_row = Some(self.state().history.len() - 1);
         self.reveal_t = 0.0;
 
+        if self.collapsed && !won {
+            emit_sound(7);
+        }
         self.next_phase = if won {
             emit_sound(4);
             Phase::Won
