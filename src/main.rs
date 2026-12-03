@@ -2025,7 +2025,7 @@ impl Game {
         let sky_key = (days_since_epoch(), local_hour());
         Game {
             level_idx,
-            seed_applied: days_since_epoch(),
+            seed_applied: current_day().unwrap_or(i64::MIN),
             world: World::new(LEVELS[level_idx].blocks),
             daily: generate_daily_level(),
             progress: Progress::new(level_idx, daily_idx),
