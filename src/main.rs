@@ -114,9 +114,8 @@ fn supports(x: &BlockSpec, y: &BlockSpec) -> bool {
     overlap && (y_bottom - x_top).abs() < 0.06
 }
 
-fn structural_blocks(level: &Level) -> Vec<char> {
-    let crown = level
-        .blocks
+fn structural_blocks_in(blocks: &[BlockSpec]) -> Vec<char> {
+    let crown = blocks
         .iter()
         .max_by(|a, b| (a.y + a.hy).partial_cmp(&(b.y + b.hy)).unwrap())
         .map(|b| b.id)
@@ -126,12 +125,12 @@ fn structural_blocks(level: &Level) -> Vec<char> {
     let mut changed = true;
     while changed {
         changed = false;
-        for b in level.blocks {
+        for b in blocks {
             if core.contains(&b.id) {
                 continue;
             }
             let linked = core.iter().any(|other| {
-                let ob = level.blocks.iter().find(|x| x.id == *other).unwrap();
+                let ob = blocks.iter().find(|x| x.id == *other).unwrap();
                 supports(ob, b) || supports(b, ob)
             });
             if linked {
@@ -143,32 +142,19 @@ fn structural_blocks(level: &Level) -> Vec<char> {
     core
 }
 
-fn block_role(level: &Level, id: char) -> Option<bool> {
-    if !level.blocks.iter().any(|x| x.id == id) {
-        return None;
-    }
-    let structural = structural_blocks(level);
-    if !structural.contains(&id) {
-        return None;
-    }
-    let holds_something = structural
-        .iter()
-        .any(|other| *other != id && holds_transitively(level, id, *other));
-    if holds_something {
-        Some(true)
-    } else {
-        Some(false)
-    }
+#[allow(dead_code)]
+fn structural_blocks(level: &Level) -> Vec<char> {
+    structural_blocks_in(level.blocks)
 }
 
-fn holds_transitively(level: &Level, id: char, target: char) -> bool {
+fn holds_transitively_in(blocks: &[BlockSpec], id: char, target: char) -> bool {
     let mut frontier = vec![id];
     let mut visited: Vec<char> = vec![id];
     while let Some(cur) = frontier.pop() {
-        let Some(cb) = level.blocks.iter().find(|x| x.id == cur) else {
+        let Some(cb) = blocks.iter().find(|x| x.id == cur) else {
             continue;
         };
-        for other in level.blocks.iter() {
+        for other in blocks.iter() {
             if other.id == cur || visited.contains(&other.id) {
                 continue;
             }
@@ -185,17 +171,48 @@ fn holds_transitively(level: &Level, id: char, target: char) -> bool {
     false
 }
 
-fn key_blocks(level: &Level) -> Vec<char> {
-    let structural = structural_blocks(level);
+#[allow(dead_code)]
+fn holds_transitively(level: &Level, id: char, target: char) -> bool {
+    holds_transitively_in(level.blocks, id, target)
+}
+
+fn block_role_in(blocks: &[BlockSpec], id: char) -> Option<bool> {
+    if !blocks.iter().any(|x| x.id == id) {
+        return None;
+    }
+    let structural = structural_blocks_in(blocks);
+    if !structural.contains(&id) {
+        return None;
+    }
+    let holds_something = structural
+        .iter()
+        .any(|other| *other != id && holds_transitively_in(blocks, id, *other));
+    if holds_something {
+        Some(true)
+    } else {
+        Some(false)
+    }
+}
+
+fn block_role(level: &Level, id: char) -> Option<bool> {
+    block_role_in(level.blocks, id)
+}
+
+fn key_blocks_in(blocks: &[BlockSpec]) -> Vec<char> {
+    let structural = structural_blocks_in(blocks);
     structural
         .iter()
         .copied()
         .filter(|id| {
             structural
                 .iter()
-                .any(|other| other != id && holds_transitively(level, *id, *other))
+                .any(|other| other != id && holds_transitively_in(blocks, *id, *other))
         })
         .collect()
+}
+
+fn key_blocks(level: &Level) -> Vec<char> {
+    key_blocks_in(level.blocks)
 }
 
 #[allow(dead_code)]
@@ -206,10 +223,10 @@ fn support_count(level: &Level, id: char) -> usize {
     level.blocks.iter().filter(|o| o.id != id && supports(b, o)).count()
 }
 
-fn target_blocks_for(level: &Level) -> Vec<char> {
-    let mut keys = key_blocks(level);
+fn target_blocks_for_in(blocks: &[BlockSpec]) -> Vec<char> {
+    let mut keys = key_blocks_in(blocks);
     if keys.len() < SOLUTION_LEN {
-        for id in structural_blocks(level) {
+        for id in structural_blocks_in(blocks) {
             if keys.len() >= SOLUTION_LEN {
                 break;
             }
@@ -222,10 +239,18 @@ fn target_blocks_for(level: &Level) -> Vec<char> {
     keys
 }
 
-fn core_blocks(level: &Level) -> Vec<char> {
-    let mut core = structural_blocks(level);
+fn target_blocks_for(level: &Level) -> Vec<char> {
+    target_blocks_for_in(level.blocks)
+}
+
+fn core_blocks_in(blocks: &[BlockSpec]) -> Vec<char> {
+    let mut core = structural_blocks_in(blocks);
     core.truncate(SOLUTION_LEN);
     core
+}
+
+fn core_blocks(level: &Level) -> Vec<char> {
+    core_blocks_in(level.blocks)
 }
 
 
@@ -558,17 +583,12 @@ fn generate_level(seed: u32, attempt: u32) -> Option<Vec<BlockSpec>> {
             }
         }
     }
-    let level = Level {
-        name: "GENERADA",
-        blocks: Box::leak(blocks.clone().into_boxed_slice()),
-    };
 
-    let core = core_blocks(&level);
+    let core = core_blocks_in(&blocks);
     if core.len() != SOLUTION_LEN {
         return None;
     }
-    let sueltos: Vec<char> = level
-        .blocks
+    let sueltos: Vec<char> = blocks
         .iter()
         .filter(|b| !core.contains(&b.id))
         .map(|b| b.id)
@@ -577,7 +597,7 @@ fn generate_level(seed: u32, attempt: u32) -> Option<Vec<BlockSpec>> {
         return None;
     }
 
-    let mut world = World::new(&level);
+    let mut world = World::new(&blocks);
     for _ in 0..(1.5 / FIXED_DT) as usize {
         world.step();
     }
@@ -594,11 +614,7 @@ fn generate_level(seed: u32, attempt: u32) -> Option<Vec<BlockSpec>> {
         }
     }
 
-    let mut guess = ['A'; SOLUTION_LEN];
-    for (i, c) in core.iter().enumerate() {
-        guess[i] = *c;
-    }
-    let mut world = World::new(&level);
+    let mut world = World::new(&blocks);
     for _ in 0..(EXPLODE_DELAY / FIXED_DT) as usize {
         world.step();
     }
@@ -611,15 +627,11 @@ fn generate_level(seed: u32, attempt: u32) -> Option<Vec<BlockSpec>> {
     for _ in 0..(SIM_TAIL / FIXED_DT) as usize {
         world.step();
     }
-    if !world.structure_collapsed(&level) {
+    if !world.structure_collapsed(&blocks) {
         return None;
     }
 
-    let mut g2 = ['A'; SOLUTION_LEN];
-    for (i, c) in sueltos.iter().enumerate() {
-        g2[i] = *c;
-    }
-    let mut world = World::new(&level);
+    let mut world = World::new(&blocks);
     for _ in 0..(EXPLODE_DELAY / FIXED_DT) as usize {
         world.step();
     }
@@ -632,7 +644,7 @@ fn generate_level(seed: u32, attempt: u32) -> Option<Vec<BlockSpec>> {
     for _ in 0..(SIM_TAIL / FIXED_DT) as usize {
         world.step();
     }
-    if world.structure_collapsed(&level) {
+    if world.structure_collapsed(&blocks) {
         return None;
     }
 
@@ -917,11 +929,7 @@ fn generate_daily_level() -> Option<Level> {
 }
 
 fn nombre_estructura(blocks: &[BlockSpec]) -> &'static str {
-    let nivel = Level {
-        name: "",
-        blocks: Box::leak(blocks.to_vec().into_boxed_slice()),
-    };
-    let core = core_blocks(&nivel);
+    let core = core_blocks_in(blocks);
 
     let anchos: Vec<f32> = core
         .iter()
@@ -1753,7 +1761,7 @@ struct World {
 }
 
 impl World {
-    fn new(level: &Level) -> Self {
+    fn new(block_specs: &[BlockSpec]) -> Self {
         let mut bodies = RigidBodySet::new();
         let mut colliders = ColliderSet::new();
 
@@ -1770,8 +1778,8 @@ impl World {
             &mut bodies,
         );
 
-        let mut blocks = Vec::with_capacity(level.blocks.len());
-        for (i, spec) in level.blocks.iter().enumerate() {
+        let mut blocks = Vec::with_capacity(block_specs.len());
+        for (i, spec) in block_specs.iter().enumerate() {
             let body = RigidBodyBuilder::dynamic()
                 .translation(Vector::new(spec.x, spec.y))
                 .linear_damping(0.05)
@@ -1895,8 +1903,8 @@ impl World {
         peak
     }
 
-    fn structure_collapsed(&self, level: &Level) -> bool {
-        let core = structural_blocks(level);
+    fn structure_collapsed(&self, blocks: &[BlockSpec]) -> bool {
+        let core = structural_blocks_in(blocks);
         for b in &self.blocks {
             if !b.alive || !core.contains(&b.id) {
                 continue;
@@ -1912,9 +1920,8 @@ impl World {
     }
 }
 
-fn level_peak_height(level: &Level) -> f32 {
-    level
-        .blocks
+fn level_peak_height(blocks: &[BlockSpec]) -> f32 {
+    blocks
         .iter()
         .map(|b| b.y + b.hy)
         .fold(0.0f32, f32::max)
@@ -1982,7 +1989,7 @@ impl Game {
         Game {
             level_idx,
             seed_applied: days_since_epoch(),
-            world: World::new(&LEVELS[level_idx]),
+            world: World::new(LEVELS[level_idx].blocks),
             daily: generate_daily_level(),
             progress: Progress::new(level_idx, daily_idx),
             selection: Vec::new(),
@@ -2104,7 +2111,7 @@ impl Game {
     }
 
     fn finish_attempt(&mut self) {
-        let feedback = evaluate(self.level(), &self.sim_guess);
+        let feedback = evaluate(self.level().blocks, &self.sim_guess);
         let bloques_correctos = !feedback.iter().any(|f| *f == Feedback::Gray);
         let won = self.collapsed && bloques_correctos;
         let guess = self.sim_guess;
@@ -2165,7 +2172,7 @@ impl Game {
 
     fn rebuild(&mut self) {
         let blocks = self.level().blocks;
-        self.world = World::new(&Level { name: "", blocks });
+        self.world = World::new(blocks);
         self.particles.clear();
         self.flashes.clear();
         self.acc = 0.0;
@@ -2282,7 +2289,7 @@ impl Game {
                 } else {
                     self.sim.post -= dt;
                     if self.sim.post <= 0.0 {
-                        self.collapsed = self.world.structure_collapsed(self.level());
+                        self.collapsed = self.world.structure_collapsed(self.level().blocks);
                         self.last_attempt_done = true;
                         self.finish_attempt();
                     }
@@ -2853,7 +2860,7 @@ impl Game {
         text_shadow(&puzzle, 30.0, 108.0, 18.0, C_WHITE);
         let lvl = format!("{}{} {}{}", tr("level"), self.level_idx + 1, tr("of"), LEVELS.len());
         text_shadow(&lvl, 30.0, 130.0, 18.0, C_WHITE);
-        let peak = level_peak_height(self.level());
+        let peak = level_peak_height(self.level().blocks);
         text_shadow(&format!("{:.1} m", peak), 30.0, 152.0, 16.0, C_WHITE);
 
         if self.phase == Phase::Planning {
@@ -3330,10 +3337,10 @@ impl Game {
 }
 
 
-fn evaluate(level: &Level, guess: &[char; SOLUTION_LEN]) -> [Feedback; SOLUTION_LEN] {
+fn evaluate(blocks: &[BlockSpec], guess: &[char; SOLUTION_LEN]) -> [Feedback; SOLUTION_LEN] {
     let mut out = [Feedback::Gray; SOLUTION_LEN];
     for (i, ch) in guess.iter().enumerate() {
-        out[i] = match block_role(level, *ch) {
+        out[i] = match block_role_in(blocks, *ch) {
             Some(true) => Feedback::Green,
             Some(false) => Feedback::Yellow,
             None => Feedback::Gray,
@@ -3426,7 +3433,7 @@ mod tests {
     fn el_feedback_describe_el_papel_del_bloque() {
         let level = &LEVELS[0];
         let guess = ['A', 'D', 'E', 'F', 'H'];
-        let fb = evaluate(level, &guess);
+        let fb = evaluate(level.blocks, &guess);
         assert_eq!(fb[0], Feedback::Green, "A sostiene a B: es llave");
         assert_eq!(fb[1], Feedback::Green, "D sostiene a E: es llave");
         assert_eq!(fb[2], Feedback::Yellow, "E es el tope: solo se apoya");
@@ -3493,7 +3500,7 @@ mod tests {
     #[test]
     fn la_torre_se_mantiene_en_pie() {
         for level in LEVELS {
-            let mut world = World::new(level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, 2.0);
             for block in &world.blocks {
                 let body = world.bodies.get(block.handle).expect("el bloque sigue vivo");
@@ -3520,7 +3527,7 @@ mod tests {
         for level in LEVELS {
             let target = target_blocks_for(level);
             {
-                let mut world = World::new(level);
+                let mut world = World::new(level.blocks);
                 settle(&mut world, 1.0);
                 for i in 0..target.len() {
                     assert!(
@@ -3552,7 +3559,7 @@ mod tests {
     fn tirar_los_claves_derrumba_y_los_inutiles_no() {
         for level in LEVELS {
             let claves = target_blocks_for(level);
-            let mut world = World::new(level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, EXPLODE_DELAY);
             for ch in &claves {
                 world.detonate(*ch);
@@ -3560,7 +3567,7 @@ mod tests {
             }
             settle(&mut world, SIM_TAIL);
             assert!(
-                world.structure_collapsed(level),
+                world.structure_collapsed(level.blocks),
                 "{}: tirar los bloques clave {:?} no derrumbó la estructura",
                 level.name,
                 claves.iter().collect::<String>()
@@ -3572,7 +3579,7 @@ mod tests {
                 .filter(|b| block_role(level, b.id).is_none())
                 .map(|b| b.id)
                 .collect();
-            let mut world = World::new(level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, EXPLODE_DELAY);
             for ch in &inutiles {
                 world.detonate(*ch);
@@ -3580,7 +3587,7 @@ mod tests {
             }
             settle(&mut world, SIM_TAIL);
             assert!(
-                !world.structure_collapsed(level),
+                !world.structure_collapsed(level.blocks),
                 "{}: tirar los bloques inutiles {:?} SI derrumbó la estructura",
                 level.name,
                 inutiles.iter().collect::<String>()
@@ -3591,10 +3598,10 @@ mod tests {
     #[test]
     fn la_estructura_se_mantiene_en_pie_sola() {
         for level in LEVELS {
-            let mut world = World::new(level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, 2.0);
             assert!(
-                !world.structure_collapsed(level),
+                !world.structure_collapsed(level.blocks),
                 "{}: la estructura se vino abajo sola",
                 level.name
             );
@@ -3726,16 +3733,16 @@ mod tests {
                 if guess.iter().all(|g| core.contains(g)) {
                     continue;
                 }
-                let fb = evaluate(level, &guess);
+                let fb = evaluate(level.blocks, &guess);
                 let bloques_correctos = !fb.iter().any(|f| *f == Feedback::Gray);
-                let mut world = World::new(level);
+                let mut world = World::new(level.blocks);
                 settle(&mut world, EXPLODE_DELAY);
                 for i in 0..SOLUTION_LEN {
                     world.detonate(guess[i]);
                     settle(&mut world, EXPLODE_INTERVAL);
                 }
                 settle(&mut world, SIM_TAIL);
-                let colapso = world.structure_collapsed(level);
+                let colapso = world.structure_collapsed(level.blocks);
                 assert!(
                     !(colapso && bloques_correctos),
                     "{}: un set incorrecto {:?} ganaria (colapso={} correctos={})",
@@ -3802,7 +3809,7 @@ mod tests {
                 .collect();
             assert_eq!(sueltos.len(), 3, "seed {}: no hay 3 sueltos", seed);
 
-            let mut world = World::new(&level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, 1.5);
             for b in world.blocks.iter() {
                 let Some(body) = world.bodies.get(b.handle) else {
@@ -3820,7 +3827,7 @@ mod tests {
             for (i, c) in core.iter().enumerate() {
                 guess[i] = *c;
             }
-            let mut world = World::new(&level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, EXPLODE_DELAY);
             for i in 0..SOLUTION_LEN {
                 world.detonate(guess[i]);
@@ -3828,7 +3835,7 @@ mod tests {
             }
             settle(&mut world, SIM_TAIL);
             assert!(
-                world.structure_collapsed(&level),
+                world.structure_collapsed(level.blocks),
                 "seed {}: tirar el nucleo {:?} no derrumbó la estructura",
                 seed,
                 core.iter().collect::<String>()
@@ -3838,7 +3845,7 @@ mod tests {
             for (i, c) in sueltos.iter().enumerate() {
                 g2[i] = *c;
             }
-            let mut world = World::new(&level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, EXPLODE_DELAY);
             for i in 0..3 {
                 world.detonate(g2[i]);
@@ -3846,7 +3853,7 @@ mod tests {
             }
             settle(&mut world, SIM_TAIL);
             assert!(
-                !world.structure_collapsed(&level),
+                !world.structure_collapsed(level.blocks),
                 "seed {}: tirar los sueltos {:?} SI derrumbó la estructura",
                 seed,
                 sueltos.iter().collect::<String>()
@@ -3887,7 +3894,7 @@ mod tests {
             for (i, c) in core.iter().enumerate() {
                 guess[i] = *c;
             }
-            let mut world = World::new(&level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, EXPLODE_DELAY);
             for i in 0..SOLUTION_LEN {
                 world.detonate(guess[i]);
@@ -3895,7 +3902,7 @@ mod tests {
             }
             settle(&mut world, SIM_TAIL);
             assert!(
-                world.structure_collapsed(&level),
+                world.structure_collapsed(level.blocks),
                 "dia {}: el puzzle de hoy no se puede ganar",
                 dia
             );
@@ -3954,7 +3961,7 @@ mod tests {
                 guess[i] = *ch;
             }
 
-            let fb = evaluate(level, &guess);
+            let fb = evaluate(level.blocks, &guess);
             assert!(
                 !fb.iter().any(|f| *f == Feedback::Gray),
                 "{}: un bloque del nucleo {:?} salio gris",
@@ -3967,7 +3974,7 @@ mod tests {
                 level.name
             );
 
-            let mut world = World::new(level);
+            let mut world = World::new(level.blocks);
             settle(&mut world, EXPLODE_DELAY);
             for ch in nucleo.iter() {
                 world.detonate(*ch);
@@ -3975,7 +3982,7 @@ mod tests {
             }
             settle(&mut world, SIM_TAIL);
             assert!(
-                world.structure_collapsed(level),
+                world.structure_collapsed(level.blocks),
                 "{}: el intento correcto no derrumbó la estructura",
                 level.name
             );
