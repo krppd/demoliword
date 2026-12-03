@@ -142,11 +142,6 @@ fn structural_blocks_in(blocks: &[BlockSpec]) -> Vec<char> {
     core
 }
 
-#[allow(dead_code)]
-fn structural_blocks(level: &Level) -> Vec<char> {
-    structural_blocks_in(level.blocks)
-}
-
 fn holds_transitively_in(blocks: &[BlockSpec], id: char, target: char) -> bool {
     let mut frontier = vec![id];
     let mut visited: Vec<char> = vec![id];
@@ -171,11 +166,6 @@ fn holds_transitively_in(blocks: &[BlockSpec], id: char, target: char) -> bool {
     false
 }
 
-#[allow(dead_code)]
-fn holds_transitively(level: &Level, id: char, target: char) -> bool {
-    holds_transitively_in(level.blocks, id, target)
-}
-
 fn block_role_in(blocks: &[BlockSpec], id: char) -> Option<bool> {
     if !blocks.iter().any(|x| x.id == id) {
         return None;
@@ -194,6 +184,7 @@ fn block_role_in(blocks: &[BlockSpec], id: char) -> Option<bool> {
     }
 }
 
+#[cfg(test)]
 fn block_role(level: &Level, id: char) -> Option<bool> {
     block_role_in(level.blocks, id)
 }
@@ -211,6 +202,7 @@ fn key_blocks_in(blocks: &[BlockSpec]) -> Vec<char> {
         .collect()
 }
 
+#[cfg(test)]
 fn key_blocks(level: &Level) -> Vec<char> {
     key_blocks_in(level.blocks)
 }
@@ -249,6 +241,7 @@ fn core_blocks_in(blocks: &[BlockSpec]) -> Vec<char> {
     core
 }
 
+#[cfg(test)]
 fn core_blocks(level: &Level) -> Vec<char> {
     core_blocks_in(level.blocks)
 }
