@@ -69,6 +69,11 @@ const RETRY_Y: f32 = 470.0;
 const RETRY_W: f32 = 180.0;
 const RETRY_H: f32 = 46.0;
 
+const REPLAY_X: f32 = VIEW_W / 2.0 - 90.0;
+const REPLAY_Y: f32 = 528.0;
+const REPLAY_W: f32 = 180.0;
+const REPLAY_H: f32 = 40.0;
+
 
 const C_BG: Color = Color { r: 0.05, g: 0.07, b: 0.10, a: 1.0 };
 const C_PANEL: Color = Color { r: 0.063, g: 0.078, b: 0.106, a: 1.0 };
@@ -384,6 +389,8 @@ static TR_ES: phf::Map<&'static str, &'static str> = phf::phf_map! {
     "delete_btn" => "BORRAR",
     "retry_btn" => "OTRA VEZ",
     "other_level_btn" => "OTRA ESTRUCTURA",
+    "replay_btn" => "VER SOLUCIÓN",
+    "replaying" => "REPETICIÓN",
     "pick_exactly" => "Elegí exactamente 5 bloques",
     "toast_full" => "Ya cargaste 5 bloques",
     "toast_dup" => "Ese bloque ya está cargado",
@@ -422,6 +429,8 @@ static TR_EN: phf::Map<&'static str, &'static str> = phf::phf_map! {
     "delete_btn" => "DELETE",
     "retry_btn" => "AGAIN",
     "other_level_btn" => "OTHER STRUCTURE",
+    "replay_btn" => "WATCH SOLUTION",
+    "replaying" => "REPLAY",
     "pick_exactly" => "Pick exactly 5 blocks",
     "toast_full" => "You already loaded 5 blocks",
     "toast_dup" => "That block is already loaded",
@@ -1679,6 +1688,7 @@ enum Feedback {
 enum Phase {
     Planning,
     Simulating,
+    Replaying,
     Revealing,
     Resetting,
     Won,
@@ -1984,6 +1994,7 @@ struct Game {
     sim_guess: [char; SOLUTION_LEN],
     phase: Phase,
     next_phase: Phase,
+    replay_return: Phase,
     collapsed: bool,
     last_attempt_done: bool,
     last_feedback: [Feedback; SOLUTION_LEN],
@@ -2026,6 +2037,7 @@ impl Game {
             sim_guess: ['A'; SOLUTION_LEN],
             phase: Phase::Planning,
             next_phase: Phase::Planning,
+            replay_return: Phase::Won,
             collapsed: false,
             last_attempt_done: false,
             last_feedback: [Feedback::Gray; SOLUTION_LEN],
@@ -2265,6 +2277,34 @@ impl Game {
         self.phase = Phase::Revealing;
     }
 
+    fn start_replay(&mut self) {
+        if !matches!(self.phase, Phase::Won | Phase::Lost) {
+            return;
+        }
+        let targets = self.target_blocks();
+        if targets.len() != SOLUTION_LEN {
+            return;
+        }
+        self.replay_return = self.phase;
+        self.rebuild();
+        self.collapsed = false;
+        for (i, ch) in targets.iter().enumerate() {
+            self.sim_guess[i] = *ch;
+        }
+        self.selection.clear();
+        self.reveal_row = None;
+        self.reveal_t = 0.0;
+        self.phase = Phase::Replaying;
+        self.sim = Sim {
+            next: 0,
+            timer: EXPLODE_DELAY,
+            post: SIM_TAIL,
+        };
+        self.acc = 0.0;
+        self.last_attempt_done = true;
+        emit_sound(3);
+    }
+
     fn restart(&mut self) {
         let daily = self.is_daily_level();
         if daily && self.attempts_exhausted() {
@@ -2423,6 +2463,33 @@ impl Game {
                     }
                 }
             }
+            Phase::Replaying => {
+                self.acc = (self.acc + dt).min(0.25);
+                while self.acc >= FIXED_DT {
+                    self.world.step();
+                    self.acc -= FIXED_DT;
+                }
+
+                if self.sim.next < SOLUTION_LEN {
+                    self.sim.timer -= dt;
+                    if self.sim.timer <= 0.0 {
+                        let ch = self.sim_guess[self.sim.next];
+                        if let Some((wx, wy)) = self.world.detonate(ch) {
+                            self.spawn_explosion(wx, wy);
+                        }
+                        self.sim.next += 1;
+                        self.sim.timer = EXPLODE_INTERVAL;
+                    }
+                } else {
+                    self.sim.post -= dt;
+                    if self.sim.post <= 0.0 {
+                        self.rebuild();
+                        self.collapsed = false;
+                        self.phase = self.replay_return;
+                        self.selection.clear();
+                    }
+                }
+            }
             Phase::Revealing => {
                 if self.reveal_t >= 0.85 {
                     self.phase = self.next_phase;
@@ -2533,6 +2600,12 @@ impl Game {
                 return;
             }
         }
+        if click && inside(REPLAY_X, REPLAY_Y, REPLAY_W, REPLAY_H, mx, my) {
+            if self.phase == Phase::Won || self.phase == Phase::Lost {
+                self.start_replay();
+                return;
+            }
+        }
         match self.phase {
             Phase::Planning => {
                 const KEYS: [(KeyCode, char); 8] = [
@@ -2588,7 +2661,7 @@ impl Game {
                     }
                 }
             }
-            Phase::Simulating | Phase::Revealing | Phase::Resetting => {}
+            Phase::Simulating | Phase::Replaying | Phase::Revealing | Phase::Resetting => {}
         }
     }
 
@@ -3037,8 +3110,10 @@ impl Game {
             }
         }
 
-        if self.phase == Phase::Simulating {
-            let label = if self.sim.next < SOLUTION_LEN {
+        if self.phase == Phase::Simulating || self.phase == Phase::Replaying {
+            let label = if self.phase == Phase::Replaying {
+                format!("{} {} / {}", tr("replaying"), (self.sim.next + 1).min(SOLUTION_LEN), SOLUTION_LEN)
+            } else if self.sim.next < SOLUTION_LEN {
                 format!("{}{} / {}", tr("detonation"), self.sim.next + 1, SOLUTION_LEN)
             } else {
                 tr("evaluating").to_string()
@@ -3488,6 +3563,22 @@ impl Game {
                     C_ACCENT_HI,
                     Color { r: 0.10, g: 0.07, b: 0.03, a: 1.0 },
                     22.0,
+                );
+
+                let hover_replay = {
+                    let (mx, my) = mouse_view();
+                    inside(REPLAY_X, REPLAY_Y, REPLAY_W, REPLAY_H, mx, my)
+                };
+                draw_button(
+                    REPLAY_X,
+                    REPLAY_Y,
+                    REPLAY_W,
+                    REPLAY_H,
+                    &tr("replay_btn"),
+                    if hover_replay { C_PANEL_BORDER } else { C_PANEL },
+                    C_PANEL_BORDER,
+                    C_WHITE,
+                    18.0,
                 );
             }
             _ => {}
