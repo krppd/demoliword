@@ -1,4 +1,4 @@
-const CACHE = 'demoliword-v1';
+const CACHE = 'demoliword-v2';
 const ASSETS = [
   './',
   './index.html',
